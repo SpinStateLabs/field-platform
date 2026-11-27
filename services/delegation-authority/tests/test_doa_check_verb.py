@@ -330,7 +330,7 @@ def test_a_handler_that_never_reaches_the_ledger_is_no_verdict(tmp_path, monkeyp
     import delegation_authority.cli as cli_module
 
     monkeypatch.setattr(cli_module._DryRunLedger, "append", lambda self, *a, **k: None)
-    monkeypatch.setattr(cli_module._DryRunStore, "save", lambda self, token: token)
+    monkeypatch.setattr(cli_module._DryRunStore, "save", lambda self, token, *rest: token)
     code, output = verb(write_roster(tmp_path), GRANTOR, ["read timesheets"], 1, write_manifest(tmp_path))
     assert code == 2
     assert "without reaching its ledger write" in output

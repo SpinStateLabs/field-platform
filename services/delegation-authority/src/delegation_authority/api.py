@@ -79,6 +79,7 @@ from delegation_authority.doa import DoaRosterError, load_roster, roster_path
 from delegation_authority.store import HolderChangedError, MintHolder, TokenNotFoundError, TokenStore
 from field_core.clients import resolve_manifest_detail
 from field_core.delegation import DelegationToken, IntrospectionResult, TokenStatus
+from field_core.holder_proof import WEAK_THUMBPRINTS
 from field_core.validation import parse_expiry
 
 #: PROVISIONAL clause id (no existing D.* id fits a lapsed or overrun manifest
@@ -110,6 +111,14 @@ class MintRequest(BaseModel):
     holder: str | None = Field(
         default=None, pattern=HOLDER_PATTERN,
         description="Thumbprint of the key that will hold the token, or 'none' to end the agent's binding")
+
+    @field_validator("holder")
+    @classmethod
+    def _holder_can_hold(cls, value: str | None) -> str | None:
+        """A small-order public key proves no possession of a secret: its thumbprint binds nothing and is refused."""
+        if value in WEAK_THUMBPRINTS:
+            raise ValueError("a weak public key cannot hold a token")
+        return value
 
     @field_validator("granted_by")
     @classmethod

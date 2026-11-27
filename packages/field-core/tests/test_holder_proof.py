@@ -262,3 +262,64 @@ def test_a_holders_proof_is_not_a_countersignature_and_the_other_way_round():
 
 def test_the_two_audiences_differ():
     assert hp.CHECK_AUDIENCE != hp.COUNTER_AUDIENCE
+
+
+@pytest.mark.parametrize("listed", [None, 7, [["a"]], [{}], object()])
+def test_a_list_of_intermediaries_that_is_not_one_is_none_and_never_raises(listed):
+    assert accepted(counter(), intermediaries=listed) is None
+
+
+_Q = 2**255 - 19
+_D = -121665 * pow(121666, -1, _Q) % _Q
+
+
+def _point(encoded: bytes):
+    """The curve point an encoding names (y reduced), computed here so the list is checked and not just repeated."""
+    n = int.from_bytes(encoded, "little")
+    sign, y = n >> 255, (n & ((1 << 255) - 1)) % _Q
+    xx = (y * y - 1) * pow(_D * y * y + 1, -1, _Q) % _Q
+    x = pow(xx, (_Q + 3) // 8, _Q)
+    if (x * x - xx) % _Q:
+        x = x * pow(2, (_Q - 1) // 4, _Q) % _Q
+    assert (x * x - xx) % _Q == 0, "not a curve point"
+    if x & 1 != sign:
+        x = (-x) % _Q
+    return x, y
+
+
+def _add(a, b):
+    (x1, y1), (x2, y2) = a, b
+    k = _D * x1 * x2 * y1 * y2 % _Q
+    return ((x1 * y2 + x2 * y1) * pow(1 + k, -1, _Q) % _Q, (y1 * y2 + x1 * x2) * pow(1 - k, -1, _Q) % _Q)
+
+
+def _times_eight(a):
+    for _ in range(3):
+        a = _add(a, a)
+    return a
+
+
+def test_the_weak_keys_are_the_small_order_points_and_all_eight():
+    points = {_point(key) for key in hp.WEAK_KEYS}
+    assert all(_times_eight(point) == (0, 1) for point in points)
+    assert len(points) == 8, "the curve has eight points whose order divides eight"
+    assert len(hp.WEAK_KEYS) == 14 and len(hp.WEAK_THUMBPRINTS) == 14
+    own = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    assert own not in hp.WEAK_KEYS and _times_eight(_point(own)) != (0, 1)
+    assert hp.WEAK_THUMBPRINTS == {hp.thumbprint(key) for key in hp.WEAK_KEYS}
+
+
+@pytest.mark.parametrize("key", sorted(hp.WEAK_KEYS), ids=lambda k: k.hex()[:12])
+def test_a_weak_key_is_never_a_signer_whatever_the_library_would_accept(key, monkeypatch):
+    class Accepting:
+        @staticmethod
+        def from_public_bytes(_):
+            return Accepting()
+
+        def verify(self, *args):
+            return None
+
+    monkeypatch.setattr(hp, "Ed25519PublicKey", Accepting)
+    assert hp._signed_by(hp.Proof(public_key=key, ts=0, nonce="n" * 16, signature=bytes(64)), b"anything") is False
+    strong = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    assert hp._signed_by(hp.Proof(public_key=strong, ts=0, nonce="n" * 16, signature=bytes(64)), b"anything") is True
