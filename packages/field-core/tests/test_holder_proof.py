@@ -180,6 +180,13 @@ def test_a_value_outside_the_form_is_malformed(name, value):
     assert hp.judge(value, holder=HOLDER, **CALL, now=NOW) == (hp.MALFORMED, None)
 
 
+def test_an_over_long_value_is_refused_before_anything_is_decoded(monkeypatch):
+    decoded = []
+    monkeypatch.setattr(hp, "_decode", lambda text: decoded.append(len(text)))
+    assert hp.parse("A" * (hp.MAX_HEADER_CHARS + 4)) is None and decoded == []
+    assert hp.parse("A" * hp.MAX_HEADER_CHARS) is None and decoded == [hp.MAX_HEADER_CHARS]
+
+
 @pytest.mark.parametrize("value", [None, 5, b"bytes", ["x"], {}])
 def test_parse_takes_text_only(value):
     assert hp.parse(value) is None
