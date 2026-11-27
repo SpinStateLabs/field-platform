@@ -21,7 +21,7 @@ from delegation_authority.api import HOLDER_CHANGED_DETAIL
 from delegation_authority.store import HolderChangedError, MintHolder, TokenStore
 from field_core import operator_auth as oa
 from field_core.delegation import DelegationToken, IntrospectionResult, TokenStatus
-from field_core.holder_proof import thumbprint
+from field_core.holder_proof import WEAK_THUMBPRINTS, thumbprint
 # Sibling-module imports (not ``tests.``): CI also runs this directory from the repo root.
 from test_d1e_token_ceiling import PRE_D1E_INSERT, PRE_D1E_TOKEN_KEYS, _pre_d1e_row
 from test_doa_roster import AGENT_ID, GRANTOR, Spine, write_manifest
@@ -167,6 +167,14 @@ def test_one_agents_binding_is_not_anothers(spine):
 def test_a_holder_of_another_form_is_refused_and_nothing_is_written(spine, bad):
     r = spine.mint(holder=bad)
     assert r.status_code == 422, r.text
+    assert spine.delegation.get("/tokens").json() == [] and spine.mint_events() == [] and _rows(spine) == []
+
+
+@pytest.mark.parametrize("weak", sorted(WEAK_THUMBPRINTS))
+def test_a_weak_keys_thumbprint_is_refused_and_nothing_is_written(spine, weak):
+    r = spine.mint(holder=weak)
+    assert r.status_code == 422, r.text
+    assert weak not in r.text
     assert spine.delegation.get("/tokens").json() == [] and spine.mint_events() == [] and _rows(spine) == []
 
 
@@ -334,9 +342,10 @@ def test_binding_or_ending_needs_the_guarded_mint(tmp_path, monkeypatch):
     ]
     registry = tmp_path / "operators.json"
     registry.write_text(json.dumps(rows), encoding="utf-8")
+    # the stack is built, and the agent registered, before operator mode is armed: the mint is what is under test
+    spine = Spine(tmp_path, write_manifest(tmp_path))
     monkeypatch.setenv(oa.ENV_REGISTRY, str(registry))
     monkeypatch.setenv(oa.ENV_REQUIRE, "1")
-    spine = Spine(tmp_path, write_manifest(tmp_path))
     spine.ledger.headers.update({oa.HEADER_OPERATOR: "dsvc", oa.HEADER_KEY: KEY_DSVC})
 
     def post(holder, headers):

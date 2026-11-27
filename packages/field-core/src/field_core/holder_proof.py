@@ -57,6 +57,16 @@ _NONCE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 _KEY_BYTES = 32
 _SIGNATURE_BYTES = 64
 
+#: Public keys that must never hold anything: the encodings of the curve's eight small-order points, with the spellings
+#: that are not reduced. A signature under such a key proves no possession of a secret. Each y value, with either sign bit.
+_P = 2**255 - 19
+_WEAK_Y = (
+    0, 1, _P - 1, _P, _P + 1,
+    int.from_bytes(bytes.fromhex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"), "little"),
+    int.from_bytes(bytes.fromhex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"), "little"),
+)
+WEAK_KEYS = frozenset((y | (sign << 255)).to_bytes(_KEY_BYTES, "little") for y in _WEAK_Y for sign in (0, 1))
+
 
 @dataclass(frozen=True)
 class Proof:
@@ -92,6 +102,10 @@ def thumbprint(public_key: bytes) -> str:
     if len(public_key) != _KEY_BYTES:
         raise ValueError("an Ed25519 public key is 32 bytes")
     return _encode(hashlib.sha256(public_key).digest())
+
+
+#: the same keys as holder values: a token must not be bound to one
+WEAK_THUMBPRINTS = frozenset(thumbprint(key) for key in WEAK_KEYS)
 
 
 def token_ref(token_id: str) -> str:
@@ -188,6 +202,8 @@ def _in_window(ts: int, now: float) -> bool:
 
 
 def _signed_by(proof: Proof, signed: bytes) -> bool:
+    if proof.public_key in WEAK_KEYS:
+        return False
     try:
         Ed25519PublicKey.from_public_bytes(proof.public_key).verify(proof.signature, signed)
         return True
@@ -229,8 +245,12 @@ def judge_countersignature(value: str | None, *, intermediaries: Collection[str]
     exactly these values and is inside the window; otherwise None. It says nothing about the holder's own proof."""
     if isinstance(intermediaries, str):                       # one thumbprint is not a list of them
         return None
+    try:
+        listed = set(intermediaries)
+    except TypeError:                                         # None, a number, an entry that cannot be in a set
+        return None
     proof = parse(value)
-    if proof is None or proof.thumbprint not in set(intermediaries):
+    if proof is None or proof.thumbprint not in listed:
         return None
     try:
         signed = counter_signed_bytes(agent_id=agent_id, token_id=token_id, action=action, parent_nonce=parent_nonce,
