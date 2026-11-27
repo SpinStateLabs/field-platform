@@ -17,6 +17,7 @@ import logging
 import math
 import re
 import threading
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
@@ -40,6 +41,7 @@ from field_core.ids import REGISTRY_ID_RE, registry_id_ok
 from field_core.ledger_context import correlation_context
 from field_core.operator_health import NOT_SHOWN, shown_label
 
+from conformance_sentinel.holder_record import NOT_EVALUATED, OUTCOMES, ROW_KEY, ProofRecorder
 from conformance_sentinel.judge import injection_screen
 from conformance_sentinel.mode import SentinelMode
 from conformance_sentinel.routing import needs_semantic_judgment
@@ -56,6 +58,10 @@ CONTEXT_MAX_BYTES = 16 * 1024
 #: R.unregistered WITHOUT a registry call (RegistryClient refuses such an id too, before it builds a URL, and also
 #: refuses one over its own length bound).
 _REGISTRY_ID = REGISTRY_ID_RE
+
+#: What the check in progress adds to its verdict's LEDGER ROW only (never to the verdict, never read by a decision);
+#: None when there is nothing to add.
+_ROW_ONLY: ContextVar[dict[str, str] | None] = ContextVar("sentinel_row_only", default=None)
 
 
 def _row_agent_id(agent_id: str) -> str | None:
@@ -270,6 +276,7 @@ class SentinelEngine:
         judge=None,              # None = judge OFF (S2-identical behavior)
         judge_floor: float = 0.8,
         judge_spend_agent_id: str = "conformance-sentinel",
+        proof: ProofRecorder | None = None,   # None = proof recording off
     ):
         self.registry = registry
         self.delegation = delegation
@@ -281,6 +288,9 @@ class SentinelEngine:
         self.judge = judge
         self.judge_floor = judge_floor
         self.judge_spend_agent_id = judge_spend_agent_id
+        self.proof = proof
+        self._proof_counts = dict.fromkeys(OUTCOMES, 0)
+        self._proof_lock = threading.Lock()
         # Best-effort audit appends (log-only shadow, judge record,
         # metering gap) the ledger refused or lost since start. The verdict
         # is never changed by one; the loss is counted and shown in /health.
@@ -312,6 +322,7 @@ class SentinelEngine:
         # own key, so a Console session correlates by id. Visibility only:
         # never read by a decision, never echoed in the verdict.
         caller = _caller_payload(req)
+        row_only = _ROW_ONLY.get() or {}      # ledger rows only, as caller_context is
         # Log-only mode: a would-block / would-escalate is SHADOW-recorded and
         # the caller is NOT blocked (returns ALLOW). ALLOW verdicts behave the
         # same in both modes. This is the safe-by-default deployed posture.
@@ -329,6 +340,7 @@ class SentinelEngine:
                         "reasons": reasons,
                         "mode": "log_only",
                         **caller,
+                        **row_only,
                     },
                     agent_id=_row_agent_id(req.agent_id),
                 )
@@ -381,6 +393,7 @@ class SentinelEngine:
                     "clause_id": clause_id,
                     "reasons": reasons,
                     **caller,
+                    **row_only,
                 },
                 agent_id=_row_agent_id(req.agent_id),
             )
@@ -499,10 +512,33 @@ class SentinelEngine:
         against the governor. Metering never changes the decision: it runs
         after the verdict is built and ledgered."""
         probe: dict[str, Any] = {}
-        verdict = self._decide(req, probe)
+        verdict = self._decide(req, probe) if self.proof is None else self._decide_recording(req, probe)
         if verdict.decision is Decision.ALLOW:
             self._meter(req, verdict, probe)
         return verdict
+
+    def _decide_recording(self, req: CheckRequest, probe: dict[str, Any]) -> ConformanceVerdict:
+        """``_decide`` with a proof outcome for its ledger row: ``not_evaluated`` until step 4 has passed."""
+        note = {ROW_KEY: NOT_EVALUATED}
+        reset = _ROW_ONLY.set(note)
+        try:
+            verdict = self._decide(req, probe)
+        finally:
+            _ROW_ONLY.reset(reset)
+        with self._proof_lock:
+            self._proof_counts[note[ROW_KEY]] += 1
+        return verdict
+
+    def _note_proof(self, req: CheckRequest, intro: dict[str, Any]) -> None:
+        note = _ROW_ONLY.get()
+        if note is not None and self.proof is not None:
+            note[ROW_KEY] = self.proof.evaluate(
+                holder=intro.get("holder"), agent_id=req.agent_id, token_id=req.token_id, action=req.action,
+                irreversible=req.irreversible, context=req.context)
+
+    def proof_counts(self) -> dict[str, int]:
+        with self._proof_lock:
+            return dict(self._proof_counts)
 
     def _meter(self, req: CheckRequest, verdict: ConformanceVerdict,
                probe: dict[str, Any]) -> None:
@@ -687,6 +723,7 @@ class SentinelEngine:
                 req, Decision.BLOCK, "D.token",
                 ["token belongs to a different agent"],
             )
+        self._note_proof(req, intro)     # records only; nothing below reads it
         # 5. Scope: action must be inside BOTH the token and the manifest.
         #    S3: when exact membership fails, the paraphrase neighborhood may
         #    go to the semantic judge — judged against the EFFECTIVE scope

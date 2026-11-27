@@ -95,6 +95,24 @@ measured gate (catch ≥ 95%, false-block ≤ 2% — see `tasks/todo.md`). Demos
 the compose smoke set `FIELD_SENTINEL_MODE=enforce` to showcase enforcement.
 `GET /health` reports the active mode.
 
+## Proof recording — records only, default OFF
+
+`FIELD_SENTINEL_PROOF=log` makes each check name, on its verdict's ledger row (`field_proof`), whether the caller
+showed the key the delegation token was bound to at mint: `unbound`, `valid`, `absent`, `wrong_key`,
+`bad_signature`, `stale`, `malformed`, `replayed`, `replay_unknown`, `derived_valid`, `derived_unproven`,
+`not_evaluated` (blocked before the token was accepted) or `error`. It changes no decision, clause or reason, is not
+in the verdict returned to the caller, and makes no extra call; `/health` counts each outcome since start. There is no
+enforce setting. `off` (the default) leaves rows and `/health` as they are; any other value refuses to start.
+
+The check reads `context.field_proof` (the form in `field_core.holder_proof`). A check made out of an earlier signed
+call also sends `context.field_proof_parent_action` and `context.field_proof_countersignature`, signed by a key whose
+thumbprint is listed in `FIELD_PROOF_INTERMEDIARIES`; `derived_valid` then means the holder made the earlier call and
+that intermediary vouches this action came out of it. The holder did not sign this action.
+
+Nonces are remembered per process: after a restart, for 360 s, and while the memory has had to drop one, an unseen
+nonce reads `replay_unknown`. A `valid` says no more than the grant: whoever may mint may bind their own key
+(`tests/test_holder_record.py`).
+
 ## Semantic judge (S3 / ADR 02) — flagged, default OFF
 
 `FIELD_SENTINEL_JUDGE = off (default) | mock | anthropic`. With the flag unset
