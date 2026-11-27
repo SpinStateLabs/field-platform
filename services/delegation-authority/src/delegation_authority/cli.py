@@ -337,7 +337,10 @@ class _DryRunStore:
 
         raise TokenNotFoundError(token_id)
 
-    def save(self, token):
+    def next_holder(self, agent_id, requested=None):
+        return requested
+
+    def save(self, token, mint=None):
         raise RuntimeError("doa check is a dry run: it must never persist a token")
 
 

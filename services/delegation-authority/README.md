@@ -19,6 +19,15 @@ sealed-ledger event *before* it takes effect.
 | `/oauth/introspect` | POST | RFC 7662-shaped; form-urlencoded `token=…` → `{active:…}`. The id is matched EXACTLY, as at `/introspect`: a padded id is an unknown token (`{active:false}`); an empty or blank field is 400 |
 | `/health` | GET | Liveness + token count |
 
+### Holder binding
+
+A mint may carry `holder`: the thumbprint (unpadded base64url SHA-256 of a raw Ed25519 public key) of the key that
+will hold the token, or `none`. It is stored once, with the token, in a side table. A mint that names no holder takes
+the one written last for that agent; `none` ends it. The `delegation.mint` event carries it and `POST /introspect`
+returns it as `holder` (omitted for an unbound token); no token answer and no `/oauth/introspect` answer does. If the
+agent's binding changes while a mint is in progress, that mint stores nothing (409). This service checks no proof of
+possession, and a binding by itself refuses no call (`tests/test_holder_binding.py`).
+
 ### `POST /oauth/introspect` — OAuth-style introspection
 
 Body is `application/x-www-form-urlencoded` (`token=<token_id>`), parsed by
