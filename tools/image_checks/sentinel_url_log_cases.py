@@ -285,7 +285,9 @@ logging.getLogger("httpx").setLevel(logging.INFO)
 current["s"] = "verdict 200"
 saved = set(api._SENTINEL_URL_LOG_FILTER.origins)
 api._SENTINEL_URL_LOG_FILTER.origins.clear()
-httpx.Client().post(f"http://other.example:8004/check?token={Q}", json={})
+httpx.Client(trust_env=False).post(
+    f"http://other.example:8004/check?token={Q}", json={}
+)
 control = any(Q in l for l in cap.lines)
 print(
     "control: an unfiltered request line reaches the capture with its query:", control
