@@ -59,6 +59,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator
 
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
 from pydantic import BaseModel
 
 from field_core.ledger import (
@@ -116,6 +117,13 @@ JOURNAL_FORMAT = "field-ledger-segments/1"
 SIDECAR_FORMAT = "field-ledger-segment-sidecar/1"
 ROTATION_EVENT_TYPE = "ledger.segment.rotated"
 RETENTION_EVENT_TYPE = "ledger.retention.applied"
+#: Purge (deletion of archived segment files, shared sandbox only — the guard is ``sealed_ledger.retention``): the
+#: intent is ledgered before anything is deleted, the outcome after.
+PURGE_INTENT_EVENT_TYPE = "ledger.retention.purge"
+PURGED_EVENT_TYPE = "ledger.retention.purged"
+#: The signed close-out record of an archived segment: its event hashes, so an anchor taken inside it can still be
+#: checked after the file has left the ledger directory or been deleted.
+CLOSEOUT_FORMAT = "field-ledger-closeout/1"
 #: `retention apply --days` ceiling (100 years). Above timedelta's range `now - timedelta(days=N)` raises OverflowError.
 MAX_RETENTION_DAYS = 36500
 HOLD_FILE = "legal_hold.json"
@@ -761,6 +769,12 @@ def hold_path_for(path: str | Path) -> Path:
     return Path(path).with_name(HOLD_FILE)
 
 
+def closeout_path_for(path: str | Path, n: int) -> Path:
+    """Beside the open segment ``path``: ``<stem>-<n>.closeout.json``."""
+    path = Path(path)
+    return path.with_name(f"{path.stem}-{n}.closeout.json")
+
+
 def sidecar_path_for(segment_file: str | Path) -> Path:
     """``<file>.segment.json`` beside the segment file (found only by this exact name)."""
     segment_file = Path(segment_file)
@@ -1162,6 +1176,36 @@ class Snapshot:
                 return entry
         return None
 
+    def closed_out_hash(self, index: int, public_key_pem: str | None) -> tuple[str | None, str | None]:
+        """(hash at archived global ``index``, problem) from the segment's signed close-out record. Accepted only with
+        a public key, a valid signature, every field equal to the journal's entry, and a live retention event naming
+        the segment with that digest."""
+        entry = self.archived_entry_for(index)
+        if entry is None:
+            return None, "no archived segment holds it"
+        if public_key_pem is None:
+            return None, "a close-out record needs the public key of the anchor key that signed it"
+        try:
+            data = read_shared(closeout_path_for(self.layout.segs[-1].path, entry["n"]))
+            if data is None:
+                return None, "there is no close-out record"
+            record = json.loads(data)
+            signature = record.pop("signature")
+            if not isinstance(signature, str) or not verify_manifest(record, signature, public_key_pem):
+                return None, "the close-out record's signature is invalid"
+        except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError) as exc:
+            return None, f"the close-out record is unreadable ({type(exc).__name__})"
+        expected = _closeout_fields(entry)
+        if {k: record.get(k) for k in expected} != expected:
+            return None, "the close-out record does not match the journal's entry"
+        hashes = record.get("hashes")
+        if (not isinstance(hashes, list) or len(hashes) != entry["end_index"] - entry["start_index"] + 1
+                or hashes[-1] != entry["head_hash"]):
+            return None, "the close-out record's hash list does not fit the segment"
+        if self.event_evidenced_archives().get(entry["n"]) != entry["archived_sha256"]:
+            return None, f"no live {RETENTION_EVENT_TYPE} event names the segment"
+        return hashes[index - entry["start_index"]], None
+
     def hash_at(self, index: int) -> str | None:
         """The hash at a global index, ``"archived"`` if it precedes the live
         segments, or None if no live segment holds it."""
@@ -1347,6 +1391,17 @@ class Snapshot:
                         f"{entry['file']} nor the archive copy is present (journal edited?)",
                     )
         return None
+
+
+def _closeout_fields(entry: dict[str, Any]) -> dict[str, Any]:
+    return {"format": CLOSEOUT_FORMAT, "sha256": entry["archived_sha256"],
+            **{k: entry[k] for k in ("n", "file", "start_index", "end_index", "genesis_prev_hash", "head_hash",
+                                     "closed_at")}}
+
+
+def _public_pem_of(private_key_pem: str) -> str:
+    key = load_pem_private_key(private_key_pem.encode("ascii"), password=None)
+    return key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode("ascii")
 
 
 def verify_closed_segment(path: str | Path) -> tuple[dict[str, Any], ChainVerification] | None:
@@ -2880,6 +2935,124 @@ class LedgerStore:
                                           evidence)
             result["retention_event_hash"] = event.hash
         return result
+
+    # ------------------------------------------------------------- close-out and purge
+
+    def write_closeouts(self, private_key_pem: str) -> list[int]:
+        """Write the signed close-out record of every archived segment that has none and whose file (still here, or
+        the archive copy) matches the journaled sha-256 and verifies. An existing record is never overwritten."""
+        if not private_key_pem:
+            raise NoAnchorKey("no anchor key configured")
+        with self._gate():
+            snap = self._take_snapshot(parse=False, open_only=True)
+        if snap.layout.error:
+            raise LedgerCorrupt(f"no close-out written: {snap.layout.error}")
+        heads = {e["n"]: e["head_hash"] for e in snap.layout.journal.closed}
+        written: list[int] = []
+        for entry in snap.layout.archived:
+            target = closeout_path_for(self.path, entry["n"])
+            if exists_strict(target):
+                continue
+            data = read_shared(self.path.parent / entry["file"])
+            if data is None:
+                data = read_shared(Path(entry["archived_to"]))
+            if data is None:
+                continue  # gone already: nothing to take the hashes from
+            problem = _closed_bytes_problem(data, entry, heads.get(entry["n"] - 1, GENESIS_HASH),
+                                            entry["archived_sha256"])
+            if problem is not None:
+                raise LedgerCorrupt(f"segment {entry['n']}: no close-out written ({problem[1]})")
+            record: dict[str, Any] = {**_closeout_fields(entry), "hashes": [e.hash for e in _parse_events(data)],
+                                      "made_at": _now()}
+            record["signature"] = sign_manifest(record, private_key_pem)
+            tmp = target.with_name(f".{target.name}.tmp")
+            with open(tmp, "wb") as fh:
+                fh.write((json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, target)
+            fsync_dir(target.parent)
+            written.append(entry["n"])
+        return written
+
+    def purge_archived_segments(self, *, older_than_days: float, operator: str, private_key_pem: str | None,
+                                now: datetime | None = None) -> dict[str, Any]:
+        """DELETE the archive files of segments closed more than ``older_than_days`` ago. The caller decides whether
+        this estate may (``sealed_ledger.retention.purge_refusal``); this method does not know.
+
+        Refused with nothing deleted: a legal hold, a pending archive move, a live verify that breaks, no usable
+        anchor key, an archived segment no live retention event names, an archive file whose bytes differ from the
+        journaled sha-256, or no valid close-out record. Order: close-out records -> intent event -> delete (the hold
+        is checked again under the writer lock before each file) -> outcome event. Sidecars and records are kept. A
+        run that stops half way is completed by the next one."""
+        operator = (operator or "").strip()
+        if not operator:
+            raise ValueError("retention purge needs a non-blank operator")
+        if older_than_days < 0 or older_than_days > MAX_RETENTION_DAYS:
+            raise ValueError(f"--days must be between 0 and {MAX_RETENTION_DAYS}")
+        if not private_key_pem:
+            raise NoAnchorKey("no anchor key configured")
+        self._require_appendable(PURGE_INTENT_EVENT_TYPE)
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=older_than_days)
+        if exists_strict(self.hold_path):
+            raise LegalHoldActive(f"legal hold in place: {self._hold_text()}")
+        if self._pending_moves():
+            raise ArchiveRefused("an archive move is pending; run retention apply first")
+        evidenced = self._refuse_unless_live_verify_ok()
+        try:
+            public_pem = _public_pem_of(private_key_pem)
+        except (ValueError, TypeError):
+            raise NoAnchorKey("anchor key unusable") from None
+        self.write_closeouts(private_key_pem)
+        with self._gate():
+            snap = self._take_snapshot()
+        due: list[tuple[dict[str, Any], Path]] = []
+        for entry in snap.layout.archived:
+            n, where = entry["n"], Path(entry["archived_to"])
+            try:
+                closed_at = datetime.fromisoformat(entry["closed_at"])
+            except (TypeError, ValueError) as exc:
+                raise LedgerCorrupt(f"segment {n}: closed_at unreadable: {exc}") from exc
+            if closed_at.tzinfo is None:
+                closed_at = closed_at.replace(tzinfo=timezone.utc)
+            if closed_at >= cutoff or not exists_strict(where):
+                continue
+            if evidenced.get(n) != entry["archived_sha256"]:
+                raise ArchiveRefused(f"segment {n}: no live {RETENTION_EVENT_TYPE} event names it; nothing purged")
+            if _within(where.resolve(), self.path.parent.resolve()):
+                raise ArchiveRefused(f"segment {n}: its archive file is inside the live ledger dir; nothing purged")
+            if _sha256_file(where) != entry["archived_sha256"]:
+                raise ArchiveRefused(f"segment {n}: the archive file differs from the journaled sha256; nothing purged")
+            _, problem = snap.closed_out_hash(entry["end_index"], public_pem)
+            if problem is not None:
+                raise ArchiveRefused(f"segment {n}: {problem}; nothing purged")
+            due.append((entry, where))
+        if not due:
+            return {"purged_segments": [], "intent_event_hash": None, "purged_event_hash": None}
+        listed = [{"n": e["n"], "sha256": e["archived_sha256"], "start_index": e["start_index"],
+                   "end_index": e["end_index"], "head_hash": e["head_hash"],
+                   "closeout_sha256": _sha256_file(closeout_path_for(self.path, e["n"]))} for e, _ in due]
+        intent = self.append(PURGE_INTENT_EVENT_TYPE, {"older_than_days": older_than_days, "operator": operator,
+                                                       "segments": listed})
+        purged: list[int] = []
+        failure: Exception | None = None
+        try:
+            for entry, where in due:
+                with self._writer():
+                    if exists_strict(self.hold_path):
+                        raise LegalHoldActive(f"legal hold in place: {self._hold_text()}")
+                    os.unlink(where)
+                    fsync_dir(where.parent)
+                purged.append(entry["n"])
+        except Exception as exc:  # noqa: BLE001 - the outcome is ledgered either way, then it is raised
+            failure = exc
+        outcome: dict[str, Any] = {"operator": operator, "purged_segments": purged, "intent_event_hash": intent.hash}
+        if failure is not None:
+            outcome["error"] = type(failure).__name__
+        done = self.append(PURGED_EVENT_TYPE, outcome)
+        if failure is not None:
+            raise failure
+        return {"purged_segments": purged, "intent_event_hash": intent.hash, "purged_event_hash": done.hash}
 
     def _retention_event(self, older_than_days: float, adir: Path, archived: list[int],
                          completed: list[int], operator: str, evidence: dict[int, str],

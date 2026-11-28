@@ -133,8 +133,12 @@ this one is read only by `entrypoint.sh`. Before arming on a live estate, check
   `--offline`. `FIELD_LEDGER_ANCHOR_KEY` is `/data/keys/ledger-anchor.pem`
   since arming step A4 (2026-09-13, in `fly.toml` `[env]`); without it
   `/ledger/rotate` answers 503.
-  `FIELD_LEDGER_RETENTION_DAYS` is `2555`. Archived segments stay on the same
-  `/data` volume (archival renames; it frees no space).
+  On this shared sandbox `FIELD_LEDGER_RETENTION_DAYS` is `30` (default
+  elsewhere: seven years). Archived segments stay on the same `/data` volume
+  (archival renames; it frees no space) until `POST /ledger/retention/purge`
+  deletes them; that route runs only on the app named `force-field-sandbox`.
+  Nothing here schedules either step, and volume snapshots keep deleted data
+  for their own retention.
 - **(b) Manifests and signing keys are writable by every service process.**
   Declared, and a true limit, not an unbuilt feature. On the GB10 a FILE in
   the `field-manifests` volume (every service's `/data/manifests`) or the

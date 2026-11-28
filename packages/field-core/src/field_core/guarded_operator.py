@@ -49,6 +49,7 @@ def compile_routes(templates: Iterable[Template]) -> Routes:
 LEDGER_TEMPLATES: tuple[Template, ...] = (
     ("POST", "/events"), ("POST", "/export"), ("POST", "/rotate"), ("POST", "/hold"),
     ("POST", "/hold/release"), ("POST", "/retention/apply"),
+    ("POST", "/retention/purge"),
 )
 #: agent-registry. PATCH /agents/{agent_id} is listed because it authenticates the caller (the status guards and
 #: ``x-field-operator-on-behalf-of``) inside the handler; the others carry ``op_health.guard``.

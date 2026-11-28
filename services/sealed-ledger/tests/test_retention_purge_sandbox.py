@@ -1,0 +1,257 @@
+"""Purge of archived segments (shared sandbox only) and the signed close-out record that keeps anchors verifiable."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from field_core.signing import generate_keypair
+from ledger_c2_support import KEY_PRIV, KEY_PUB, three_segments
+from sealed_ledger import witness
+from sealed_ledger.anchors import verify_anchors, write_anchor
+from sealed_ledger.api import create_app
+from sealed_ledger.cli import app as cli_app
+from sealed_ledger.retention import SANDBOX_APP, purge_refusal
+from sealed_ledger.store import (
+    ArchiveRefused,
+    LedgerStore,
+    LegalHoldActive,
+    NoAnchorKey,
+    closeout_path_for,
+)
+
+FUTURE = datetime.now(timezone.utc) + timedelta(days=3650)   # every closed segment is "old"
+OTHER_PRIV, OTHER_PUB = generate_keypair()
+
+
+def _ledger(tmp_path):
+    """Three segments (0..3, 4..7, open 8..10); anchors taken in the middle of segment 1 are kept off to the side."""
+    data = tmp_path / "data"
+    store, path, hashes = three_segments(data / "ledger")
+    return data, store, path, hashes
+
+
+def _apply(store, data, **kw):
+    return store.archive_closed_segments(
+        older_than_days=kw.pop("days", 1), archive_dir=data / "ledger-archive", operator="ops",
+        data_dir=data, now=kw.pop("now", FUTURE))
+
+
+def _purge(store, **kw):
+    return store.purge_archived_segments(
+        older_than_days=kw.pop("days", 1), operator="ops", private_key_pem=kw.pop("key", KEY_PRIV),
+        now=kw.pop("now", FUTURE))
+
+
+def _anchors(tmp_path, hashes, *positions):
+    """An anchors file naming (position, hash) pairs, unsigned lines signed by the anchor key."""
+    out = tmp_path / "anchors.jsonl"
+    from field_core.signing import sign_manifest
+    from sealed_ledger.anchors import AnchorRecord, append_anchor_line, signed_view
+
+    for position in positions:
+        record = AnchorRecord(anchored_at="2026-01-01T00:00:00+00:00", chain_length=position,
+                              head_hash=hashes[position - 1])
+        record.signature = sign_manifest(signed_view(record), KEY_PRIV)
+        append_anchor_line(out, record)
+    return out
+
+
+def _files(data):
+    return sorted(p.name for p in (data / "ledger-archive").glob("events-*.jsonl"))
+
+
+def test_without_a_closeout_record_an_archived_anchor_still_fails(tmp_path):
+    data, store, _, hashes = _ledger(tmp_path)
+    anchors = _anchors(tmp_path, hashes, 2)
+    _apply(store, data)
+    result = verify_anchors(store, anchors, public_key_pem=KEY_PUB)
+    assert not result.ok and "there is no close-out record" in result.first_failure
+
+
+def test_anchors_verify_after_archive_and_after_purge(tmp_path):
+    data, store, path, hashes = _ledger(tmp_path)
+    anchors = _anchors(tmp_path, hashes, 2, 4, 6, 8, 9)
+    _apply(store, data)
+    assert store.write_closeouts(KEY_PRIV) == [1, 2]
+    assert store.write_closeouts(KEY_PRIV) == []                      # never rewritten
+    assert verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB).ok
+    result = _purge(store)
+    assert result["purged_segments"] == [1, 2] and _files(data) == []
+    fresh = LedgerStore(path)
+    assert fresh.verify().ok
+    checked = verify_anchors(fresh, anchors, public_key_pem=KEY_PUB, min_anchors=5)
+    assert checked.ok and checked.signatures_checked == 5
+    types = [e.event_type for e in fresh.events()]
+    assert types.index("ledger.retention.purge") < types.index("ledger.retention.purged")
+    assert _purge(store) == {"purged_segments": [], "intent_event_hash": None, "purged_event_hash": None}
+
+
+def test_a_closeout_is_accepted_only_with_the_right_key_and_the_right_hash(tmp_path):
+    data, store, path, hashes = _ledger(tmp_path)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    good = _anchors(tmp_path, hashes, 2)
+    assert not verify_anchors(store, good).ok                                             # no public key
+    assert not verify_anchors(store, good, public_key_pem=KEY_PUB,
+                              closeout_public_key_pem=OTHER_PUB).ok                       # another key
+    wrong = list(hashes)
+    wrong[1] = wrong[2]
+    (tmp_path / "w").mkdir()
+    result = verify_anchors(store, _anchors(tmp_path / "w", wrong, 2), public_key_pem=KEY_PUB)
+    assert not result.ok and "REWRITTEN" in result.first_failure
+
+
+@pytest.mark.parametrize("change", ["hash", "head", "sha", "number", "short", "signature", "garbage"])
+def test_an_edited_closeout_is_refused(tmp_path, change):
+    data, store, path, hashes = _ledger(tmp_path)
+    anchors = _anchors(tmp_path, hashes, 2)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    target = closeout_path_for(path, 1)
+    record = json.loads(target.read_text(encoding="utf-8"))
+    if change == "hash":
+        record["hashes"][1] = record["hashes"][2]
+    elif change == "head":
+        record["head_hash"] = "0" * 64
+    elif change == "sha":
+        record["sha256"] = "0" * 64
+    elif change == "number":
+        record["n"] = 2
+    elif change == "short":
+        record["hashes"] = record["hashes"][:2]
+    elif change == "signature":
+        record["signature"] = "AAAA"
+    target.write_text("{" if change == "garbage" else json.dumps(record), encoding="utf-8")
+    assert not verify_anchors(store, anchors, public_key_pem=KEY_PUB).ok
+    with pytest.raises(ArchiveRefused):
+        _purge(store)
+    assert len(_files(data)) == 2
+
+
+def test_a_correctly_signed_record_for_the_wrong_segment_is_refused(tmp_path):
+    from field_core.signing import sign_manifest
+
+    data, store, path, hashes = _ledger(tmp_path)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    record = json.loads(closeout_path_for(path, 1).read_text(encoding="utf-8"))
+    record.pop("signature")
+    record["start_index"] = 1
+    record["signature"] = sign_manifest(record, KEY_PRIV)
+    closeout_path_for(path, 1).write_text(json.dumps(record), encoding="utf-8")
+    result = verify_anchors(store, _anchors(tmp_path, hashes, 2), public_key_pem=KEY_PUB)
+    assert not result.ok and "does not match the journal" in result.first_failure
+
+
+def test_witness_anchors_verify_after_purge_only_with_the_closeout_key(tmp_path):
+    data, store, path, hashes = _ledger(tmp_path)
+    _apply(store, data)
+    _purge(store)
+    event = {"event_type": "anchor.remote", "hash": "e" * 64, "ts": "t",
+             "payload": {"estate": "fly", "length": 3, "head_hash": hashes[2]}}
+    snap = LedgerStore(path).snapshot()
+    assert not witness.verify_witness(snap, [event], "fly").ok
+    assert witness.verify_witness(snap, [event], "fly", closeout_public_key_pem=KEY_PUB).ok
+    bad = {**event, "payload": {**event["payload"], "head_hash": hashes[3]}}
+    assert not witness.verify_witness(snap, [bad], "fly", closeout_public_key_pem=KEY_PUB).ok
+
+
+def test_only_old_segments_are_purged(tmp_path):
+    data, store, _, _ = _ledger(tmp_path)
+    _apply(store, data)
+    assert _purge(store, days=16, now=datetime.now(timezone.utc))["purged_segments"] == []
+    assert len(_files(data)) == 2
+
+
+def test_days_zero_clears_every_archived_segment(tmp_path):
+    data, store, path, _ = _ledger(tmp_path)
+    _apply(store, data, days=0, now=datetime.now(timezone.utc) + timedelta(seconds=2))
+    assert _purge(store, days=0, now=datetime.now(timezone.utc) + timedelta(seconds=2))["purged_segments"] == [1, 2]
+    assert _files(data) == [] and LedgerStore(path).verify().ok
+
+
+def test_a_legal_hold_refuses_and_deletes_nothing(tmp_path):
+    data, store, _, _ = _ledger(tmp_path)
+    _apply(store, data)
+    store.place_hold(by="counsel", reason="hold")
+    with pytest.raises(LegalHoldActive):
+        _purge(store)
+    assert len(_files(data)) == 2
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_no_anchor_key_deletes_nothing(tmp_path, key):
+    data, store, _, _ = _ledger(tmp_path)
+    _apply(store, data)
+    with pytest.raises(NoAnchorKey):
+        _purge(store, key=key)
+    assert len(_files(data)) == 2
+
+
+def test_an_altered_archive_file_deletes_nothing(tmp_path):
+    data, store, _, _ = _ledger(tmp_path)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    target = data / "ledger-archive" / _files(data)[1]
+    target.write_bytes(target.read_bytes() + b"\n")
+    with pytest.raises(ArchiveRefused):
+        _purge(store)
+    assert len(_files(data)) == 2
+
+
+def test_purge_still_verifies_after_the_evidence_segment_is_itself_purged(tmp_path):
+    data, store, path, _ = _ledger(tmp_path)
+    _apply(store, data)
+    _purge(store)
+    for _ in range(2):
+        store.append("x.event", {"k": 1})
+        store.rotate(private_key_pem=KEY_PRIV, operator="ops", reason="again")
+        _apply(store, data)
+        _purge(store)
+        assert LedgerStore(path).verify().ok
+    assert _files(data) == []
+
+
+# ------------------------------------------------------------------ the served guard
+
+
+@pytest.mark.parametrize("config,app,mode,allowed", [
+    (SANDBOX_APP, SANDBOX_APP, "enforce", True),
+    (None, SANDBOX_APP, "enforce", False),
+    (SANDBOX_APP, None, "enforce", False),                    # GB10: no platform app name
+    (SANDBOX_APP, "ff-est-0123abcd", "enforce", False),       # a customer estate that copied the config
+    ("ff-est-0123abcd", "ff-est-0123abcd", "enforce", False),
+    (SANDBOX_APP, SANDBOX_APP, "log-only", False),
+    (SANDBOX_APP, SANDBOX_APP, "off", False),
+    (SANDBOX_APP + " ", SANDBOX_APP, "enforce", False),
+])
+def test_purge_is_for_the_sandbox_only(config, app, mode, allowed):
+    environ = {k: v for k, v in (("FIELD_LEDGER_PURGE_ESTATE", config), ("FLY_APP_NAME", app)) if v is not None}
+    assert (purge_refusal(environ, mode) is None) is allowed
+
+
+def test_the_served_route_refuses_off_the_sandbox_and_deletes_nothing(tmp_path, monkeypatch):
+    data, store, _, _ = _ledger(tmp_path)
+    _apply(store, data)
+    for name in ("FIELD_LEDGER_PURGE_ESTATE", "FLY_APP_NAME", "FIELD_SHARED_SECRET", "FIELD_OPERATOR_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    response = TestClient(create_app(store=store)).post("/retention/purge", json={"days": 0, "operator": "o"})
+    assert response.status_code == 403 and "not configured" in response.json()["detail"]
+    assert len(_files(data)) == 2
+
+
+def test_the_cli_verify_takes_the_closeout_key(tmp_path, monkeypatch):
+    data, store, path, hashes = _ledger(tmp_path)
+    anchors = _anchors(tmp_path, hashes, 2)
+    _apply(store, data)
+    _purge(store)
+    pub = tmp_path / "anchor.pub.pem"
+    pub.write_text(KEY_PUB, encoding="ascii")
+    result = CliRunner().invoke(cli_app, ["verify", "--path", str(path), "--anchors", str(anchors),
+                                          "--pubkey", str(pub)])
+    assert result.exit_code == 0, result.output

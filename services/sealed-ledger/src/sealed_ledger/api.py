@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, StrictBool, TypeAdapter, field_validator,
 
 from field_core.ledger import ChainVerification, LedgerEvent, reject_non_finite, reject_too_deep
 from sealed_ledger import __version__, operator_observer
-from sealed_ledger.retention import RetentionCheck, retention_check
+from sealed_ledger.retention import RetentionCheck, purge_refusal, retention_check
 from sealed_ledger.store import (
     CALLER_KEYRING_ENV,
     MAX_RETENTION_DAYS,
@@ -193,6 +193,19 @@ class RetentionApplyResult(BaseModel):
     pending_moves: list[dict[str, Any]]
     archive_dir: str
     retention_event_hash: str | None = None
+    closeouts_written: list[int] = Field(default_factory=list)   # needs FIELD_LEDGER_ANCHOR_KEY
+
+
+class RetentionPurgeRequest(BaseModel):
+    days: int = Field(ge=0, le=MAX_RETENTION_DAYS,
+                      description="delete the archive files of segments closed more than this many days ago")
+    operator: str = Field(min_length=1, max_length=NAME_MAX)
+
+
+class RetentionPurgeResult(BaseModel):
+    purged_segments: list[int]
+    intent_event_hash: str | None = None
+    purged_event_hash: str | None = None
 
 
 class HealthResponse(operator_health.OperatorHealthFields):
@@ -750,7 +763,42 @@ def create_app(store: LedgerStore | None = None, registry: Any = _UNSET,
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         except OSError as exc:                  # S5-10: the OS text carries the server path
             raise HTTPException(status_code=500, detail=f"retention apply failed ({type(exc).__name__})") from exc
-        return RetentionApplyResult(**result)
+        closeouts: list[int] = []
+        try:    # the archive stands without them; a purge writes any that are missing, or refuses
+            closeouts = _store().write_closeouts(load_anchor_key())
+        except NoAnchorKey:
+            pass
+        except (LedgerBusy, LedgerCorrupt, OSError) as exc:
+            _log.warning("segment close-out records were not written (%s)", type(exc).__name__)
+        return RetentionApplyResult(**result, closeouts_written=closeouts)
+
+    @app.post("/retention/purge", response_model=RetentionPurgeResult)
+    def retention_purge(req: RetentionPurgeRequest,
+                        _op: object = Depends(guard_retention)) -> RetentionPurgeResult:
+        """DELETE the archive files of segments closed more than ``days`` ago. Shared sandbox only: 403 unless
+        FIELD_LEDGER_PURGE_ESTATE and the platform's app name both say so and operator auth is enforced. Signed
+        close-out records stay, so anchors still verify. 423 under a legal hold; 422 when a segment cannot be proven
+        safe to delete; 503 busy or no anchor key; 500 if the ledger does not verify."""
+        refused = purge_refusal(os.environ, operator_auth.mode())
+        if refused is not None:
+            raise HTTPException(status_code=403, detail=refused)
+        req.operator = operator_auth.bind_body_operator(req.operator)
+        if not req.operator.strip():
+            raise HTTPException(status_code=422, detail="operator must not be blank")
+        try:
+            result = _store().purge_archived_segments(
+                older_than_days=req.days, operator=req.operator, private_key_pem=load_anchor_key())
+        except LegalHoldActive as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        except ArchiveRefused as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except (NoAnchorKey, LedgerBusy, SigningRequired) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LedgerCorrupt as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        except OSError as exc:                  # the OS text carries the server path
+            raise HTTPException(status_code=500, detail=f"retention purge failed ({type(exc).__name__})") from exc
+        return RetentionPurgeResult(**result)
 
     @app.get("/retention/check", response_model=RetentionCheck)
     def retention_check_route() -> RetentionCheck:

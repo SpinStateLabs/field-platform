@@ -38,9 +38,15 @@ primary_region = "yyz"       # pick yours
   # the entrypoint also defaults it to enforce if unset.)
   FIELD_SENTINEL_MODE = "enforce"
   # C2 estate retention policy (days) that /ledger/retention/check compares
-  # every manifest's ledger.retention_days against (seven years; the
-  # entrypoint defaults to the same value).
-  FIELD_LEDGER_RETENTION_DAYS = "2555"
+  # every manifest's ledger.retention_days against. THE SHARED SANDBOX ONLY:
+  # 30 days (the entrypoint and compose default stays seven years). A manifest
+  # here that declares more is reported as a violation by that check.
+  FIELD_LEDGER_RETENTION_DAYS = "30"
+  # THE SHARED SANDBOX ONLY: arms POST /ledger/retention/purge, which DELETES
+  # archived segments. It also needs the platform's FLY_APP_NAME to be this
+  # same name and operator auth in enforce mode, so a copy of this file on
+  # another app arms nothing. Never set it for a customer estate or the GB10.
+  FIELD_LEDGER_PURGE_ESTATE = "force-field-sandbox"
   # FIELD_LEDGER_ANCHOR_KEY: the C2 rotation signing key, a PEM PATH under
   # /data. ARMED at A4 on 2026-09-13: the key was generated in-machine
   # (volume_admin.py keys generate, umask 077, 0600), public key fingerprint
