@@ -3003,7 +3003,10 @@ class LedgerStore:
             public_pem = _public_pem_of(private_key_pem)
         except (ValueError, TypeError):
             raise NoAnchorKey("anchor key unusable") from None
-        self.write_closeouts(private_key_pem)
+        try:
+            self.write_closeouts(private_key_pem)
+        except LedgerCorrupt as exc:    # an archive file that cannot be proven: refused before anything is deleted
+            raise ArchiveRefused(f"{exc}; nothing purged") from exc
         with self._gate():
             snap = self._take_snapshot()
         due: list[tuple[dict[str, Any], Path]] = []

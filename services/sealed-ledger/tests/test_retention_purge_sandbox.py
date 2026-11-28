@@ -245,6 +245,32 @@ def test_the_served_route_refuses_off_the_sandbox_and_deletes_nothing(tmp_path, 
     assert len(_files(data)) == 2
 
 
+@pytest.mark.parametrize("break_it,status", [("hold", 423), ("file", 422), ("key", 503), (None, 200)])
+def test_the_served_route_on_the_sandbox_replies_with_fixed_texts(tmp_path, monkeypatch, break_it, status):
+    import sealed_ledger.api as api
+
+    data, store, _, _ = _ledger(tmp_path)
+    _apply(store, data)
+    for name in ("FIELD_SHARED_SECRET", "FIELD_OPERATOR_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(api, "purge_refusal", lambda environ, mode: None)
+    key = tmp_path / "anchor.pem"
+    key.write_text(KEY_PRIV, encoding="ascii")
+    monkeypatch.setenv("FIELD_LEDGER_ANCHOR_KEY", str(key))
+    if break_it == "hold":
+        store.place_hold(by="counsel", reason="SECRET-REASON")
+    elif break_it == "file":
+        target = data / "ledger-archive" / _files(data)[0]
+        target.write_bytes(target.read_bytes() + b"\n")
+    elif break_it == "key":
+        monkeypatch.setenv("FIELD_LEDGER_ANCHOR_KEY", str(tmp_path / "absent.pem"))
+    response = TestClient(create_app(store=store)).post("/retention/purge", json={"days": 0, "operator": "o"})
+    assert response.status_code == status, response.text
+    for leaked in ("SECRET-REASON", str(tmp_path), "events-1"):
+        assert leaked not in response.text
+    assert len(_files(data)) == (0 if status == 200 else 2)
+
+
 def test_the_cli_verify_takes_the_closeout_key(tmp_path, monkeypatch):
     data, store, path, hashes = _ledger(tmp_path)
     anchors = _anchors(tmp_path, hashes, 2)

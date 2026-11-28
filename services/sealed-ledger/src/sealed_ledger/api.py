@@ -57,6 +57,12 @@ from sealed_ledger.store import (
 ANCHOR_KEY_ENV = "FIELD_LEDGER_ANCHOR_KEY"
 ARCHIVE_DIR_ENV = "FIELD_LEDGER_ARCHIVE_DIR"
 _UNSET: Any = object()
+_PURGE_REPLIES = (
+    (LegalHoldActive, 423, "a legal hold is in place: the purge stopped"),
+    (ArchiveRefused, 422, "retention purge refused, nothing deleted: a segment cannot be proven safe to delete"),
+    ((NoAnchorKey, LedgerBusy, SigningRequired), 503, "retention purge unavailable: no usable anchor key, or the ledger is busy"),
+    ((LedgerCorrupt, OSError), 500, "retention purge failed: verify the ledger"),
+)
 # S5-10: caps on the free text that lands in the hash chain (a hostile or buggy caller otherwise writes megabytes into
 # every event, forever). The append PAYLOAD is deliberately not capped here: that is a separate decision.
 NAME_MAX = 200
@@ -788,16 +794,11 @@ def create_app(store: LedgerStore | None = None, registry: Any = _UNSET,
         try:
             result = _store().purge_archived_segments(
                 older_than_days=req.days, operator=req.operator, private_key_pem=load_anchor_key())
-        except LegalHoldActive as exc:
-            raise HTTPException(status_code=423, detail=str(exc)) from exc
-        except ArchiveRefused as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except (NoAnchorKey, LedgerBusy, SigningRequired) as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except LedgerCorrupt as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        except OSError as exc:                  # the OS text carries the server path
-            raise HTTPException(status_code=500, detail=f"retention purge failed ({type(exc).__name__})") from exc
+        except (LegalHoldActive, ArchiveRefused, NoAnchorKey, LedgerBusy, SigningRequired, LedgerCorrupt, OSError) as exc:
+            # fixed texts only, in the reply (no path, file or stored text); the log gets the class name
+            _log.warning("retention purge stopped (%s)", type(exc).__name__)
+            status, text = next((s, t) for kinds, s, t in _PURGE_REPLIES if isinstance(exc, kinds))
+            raise HTTPException(status_code=status, detail=text) from exc
         return RetentionPurgeResult(**result)
 
     @app.get("/retention/check", response_model=RetentionCheck)
