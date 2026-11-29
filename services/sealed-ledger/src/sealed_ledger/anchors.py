@@ -152,7 +152,7 @@ def verify_anchors(
     anchors_path: str | Path,
     public_key_pem: str | None = None,
     min_anchors: int | None = None,
-    closeout_public_key_pem: str | None = None,
+    closeout_public_key_pem: str | list[str] | None = None,
 ) -> AnchorVerification:
     """The current chain must still contain every anchored (position, hash).
 

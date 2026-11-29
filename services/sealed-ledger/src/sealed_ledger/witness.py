@@ -418,7 +418,7 @@ def select_anchors(events: list[Any], estate: str) -> list[dict[str, Any]]:
 
 def check_anchor(payload: dict[str, Any], snap: Snapshot, local_length: int,
                  public_key_pem: str | None, public_fingerprint: str | None,
-                 closeout_public_key_pem: str | None = None) -> str | None:
+                 closeout_public_key_pem: str | list[str] | None = None) -> str | None:
     """None if the anchor holds against the local chain, else why not."""
     length, head = payload.get("length"), payload.get("head_hash")
     if type(length) is not int or length < 0:
@@ -469,7 +469,7 @@ class WitnessVerification:
 def verify_witness(snap: Snapshot, anchors: list[dict[str, Any]], estate: str,
                    public_key_pem: str | None = None,
                    verified_length: int | None = None,
-                   closeout_public_key_pem: str | None = None) -> WitnessVerification:
+                   closeout_public_key_pem: str | list[str] | None = None) -> WitnessVerification:
     """``verified_length``: the length the caller's chain verification covered. An
     anchor is never checked against events appended after that verification."""
     fingerprint = key_fingerprint(public_key_pem) if public_key_pem is not None else None

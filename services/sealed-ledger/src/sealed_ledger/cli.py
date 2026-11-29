@@ -286,10 +286,10 @@ def verify(
     pubkey: Path = typer.Option(None, "--pubkey",
                                 help="Ed25519 public key PEM to verify anchor signatures "
                                 "(the ANCHOR key, FIELD_LEDGER_ANCHOR_KEY's public half)."),
-    closeout_pubkey: Path = typer.Option(
+    closeout_pubkey: list[Path] = typer.Option(
         None, "--closeout-pubkey",
         help="With --anchors: public half of the ledger's anchor key, for anchors inside archived segments "
-             "(default: --pubkey)."),
+             "(default: --pubkey). Repeat it when the anchor key has changed."),
     event_pubkey: Path = typer.Option(None, "--event-pubkey",
                                       help="F2: Ed25519 public key PEM of the per-event SIGN key "
                                       "(FIELD_LEDGER_SIGN_KEY's public half). After the chain "
@@ -475,7 +475,7 @@ def verify(
                 store, anchors,
                 public_key_pem=_read_public_pem(pubkey, "--pubkey"),
                 min_anchors=min_anchors,
-                closeout_public_key_pem=_read_public_pem(closeout_pubkey, "--closeout-pubkey"),
+                closeout_public_key_pem=[_read_public_pem(p, "--closeout-pubkey") for p in closeout_pubkey or ()],
             )
         except LedgerBusy as exc:
             _busy(str(exc))
@@ -1125,9 +1125,9 @@ def verify_witness_cmd(
                                      help="Events copied out of the witnessing ledger (JSON array or JSONL)."),
     path: Path = typer.Option(None, "--path", readable=False, help="The LOCAL ledger (default: FIELD_DATA_DIR)."),
     pubkey: Path = typer.Option(None, "--pubkey", help="The witness's Ed25519 public key PEM."),
-    closeout_pubkey: Path = typer.Option(
+    closeout_pubkey: list[Path] = typer.Option(
         None, "--closeout-pubkey",
-        help="Public half of the LOCAL ledger's anchor key, for anchors inside archived segments."),
+        help="Public half of the LOCAL ledger's anchor key, for anchors inside archived segments; repeatable."),
 ) -> None:
     """Every anchor.remote{estate: NAME} must hold against the local chain: the hash at
     global index length-1 equals head_hash (and, with --pubkey, the signature verifies).
@@ -1204,7 +1204,8 @@ def verify_witness_cmd(
         _busy(str(exc))
     result = w.verify_witness(snap, anchors, estate, public_key_pem=public_key_pem,
                               verified_length=chain.length,
-                              closeout_public_key_pem=_read_public_pem(closeout_pubkey, "--closeout-pubkey"))
+                              closeout_public_key_pem=[_read_public_pem(p, "--closeout-pubkey")
+                                                       for p in closeout_pubkey or ()])
     for line in result.lines:
         typer.echo(_one_line(line))
     if not result.ok:

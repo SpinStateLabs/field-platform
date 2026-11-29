@@ -341,14 +341,22 @@ bytes and the existence of the two paths a rotation changes; on Windows every
 read opens files with FILE_SHARE_DELETE so it never blocks the rename.
 
 **Close-out records and purge.** When an anchor key is configured, retention apply writes
-`<stem>-<n>.closeout.json` beside the open segment for each archived segment: its identity, digest and every event hash,
-signed with the anchor key. `ledger verify --anchors` and `ledger verify-witness` accept an anchor inside an archived
-segment from that record (`--closeout-pubkey`: the anchor key's public half; `verify` defaults to `--pubkey`). Purge
-deletes the archive file and keeps the record and the sidecar. What this changes: after a purge the events themselves
-are gone, so their content can no longer be re-verified, only that the chain and the anchored positions are the signed
-ones; whoever holds the anchor key could sign a false record for a purged segment. A record is checked with the key that
-signed it, so keep old anchor public keys. Copies outside this ledger (exports, backups, volume snapshots) are not
-touched.
+`<stem>-<n>.closeout.json` beside the open segment for each archived segment (identity, digest, every event hash,
+signed with the anchor key) and names the record's sha-256 in the chain (`ledger.segment.closed_out`; later retention
+events carry the name forward). `ledger verify --anchors` and `ledger verify-witness` accept an anchor inside an
+archived segment only for a segment with such a record (`--closeout-pubkey`; `verify` defaults to `--pubkey`):
+
+- **file still there:** the hash is read from the file, and a record that disagrees with it is refused;
+- **file purged:** the record is used only if the live chain names exactly that record. **What it then rests on is the
+  estate's own signature and that event.** The events are gone, so their content cannot be re-verified. Whoever can
+  write the ledger's files and holds the anchor key can still rewrite chain and record together; only an anchor taken
+  AFTER the record was named, and kept outside the estate, shows that.
+
+Changing the anchor key: keep every old public key and pass each with `--closeout-pubkey`; records are never rewritten.
+Purge deletes the archive file and keeps the record and the sidecar. **`days` is not a floor:** the route does not hold
+it to `FIELD_LEDGER_RETENTION_DAYS`, and anyone with the `retention` scope may archive and delete at once (`days` 0).
+A legal hold placed while a purge runs stops it between two files. Nothing schedules a purge; the open segment never
+ages out; exports, backups and volume snapshots keep their copies.
 
 **Retention apply** (`ledger retention apply --days N`, `POST /retention/apply`)
 archives closed segments whose `closed_at` is more than N days old, oldest

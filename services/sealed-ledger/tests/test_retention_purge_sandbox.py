@@ -281,3 +281,114 @@ def test_the_cli_verify_takes_the_closeout_key(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli_app, ["verify", "--path", str(path), "--anchors", str(anchors),
                                           "--pubkey", str(pub)])
     assert result.exit_code == 0, result.output
+
+
+# ------------------------------------------------------------------ the record is never the only witness (review H1, C1, C2)
+
+
+def _resign(path, n, change):
+    from field_core.signing import sign_manifest
+
+    target = closeout_path_for(path, n)
+    record = json.loads(target.read_text(encoding="utf-8"))
+    record.pop("signature")
+    change(record)
+    record["signature"] = sign_manifest(record, KEY_PRIV)
+    target.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("purged", [False, True])
+def test_a_resigned_record_cannot_make_an_invented_hash_verify(tmp_path, purged):
+    data, store, path, hashes = _ledger(tmp_path)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    if purged:
+        _purge(store)
+    invented = list(hashes)
+    invented[1] = "ab" * 32
+    anchors = _anchors(tmp_path, invented, 2)
+    assert not verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB).ok
+    _resign(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
+    result = verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB)
+    assert not result.ok, result
+    LedgerStore(path).write_closeouts(KEY_PRIV)             # never names a record it cannot check against the file
+    assert not verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB).ok
+    event = {"event_type": "anchor.remote", "hash": "e" * 64, "ts": "t",
+             "payload": {"estate": "fly", "length": 2, "head_hash": "ab" * 32}}
+    assert not witness.verify_witness(LedgerStore(path).snapshot(), [event], "fly", closeout_public_key_pem=KEY_PUB).ok
+
+
+def test_a_resigned_record_named_again_by_a_second_event_is_refused(tmp_path):
+    import hashlib
+
+    data, store, path, hashes = _ledger(tmp_path)
+    _apply(store, data)
+    _purge(store)
+    invented = list(hashes)
+    invented[1] = "ab" * 32
+    anchors = _anchors(tmp_path, invented, 2)
+    _resign(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
+    digest = hashlib.sha256(closeout_path_for(path, 1).read_bytes()).hexdigest()
+    store.append("ledger.segment.closed_out", {"closeout_evidence": [{"n": 1, "sha256": digest}]})
+    result = verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB)
+    assert not result.ok and "does not name exactly this" in result.first_failure
+
+
+def test_a_record_that_disagrees_with_the_file_deletes_nothing(tmp_path):
+    data, store, path, _ = _ledger(tmp_path)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    _resign(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
+    with pytest.raises(ArchiveRefused, match="disagrees"):
+        _purge(store)
+    assert len(_files(data)) == 2
+
+
+def test_the_record_names_survive_archiving_and_purging_the_segments_that_hold_them(tmp_path):
+    data, store, path, hashes = _ledger(tmp_path)
+    anchors = _anchors(tmp_path, hashes, 2, 6)
+    _apply(store, data)
+    _purge(store)
+    for _ in range(3):
+        store.append("x.event", {"k": 1})
+        store.rotate(private_key_pem=KEY_PRIV, operator="ops", reason="again")
+        _apply(store, data)
+        _purge(store)
+        assert verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB).ok
+    assert _files(data) == []
+
+
+def test_a_changed_anchor_key_does_not_stop_deletion_and_both_keys_verify(tmp_path):
+    data, store, path, hashes = _ledger(tmp_path)
+    anchors = _anchors(tmp_path, hashes, 2)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    assert _purge(store, key=OTHER_PRIV)["purged_segments"] == [1, 2]
+    fresh = LedgerStore(path)
+    assert not verify_anchors(fresh, anchors, public_key_pem=KEY_PUB, closeout_public_key_pem=OTHER_PUB).ok
+    assert verify_anchors(fresh, anchors, public_key_pem=KEY_PUB, closeout_public_key_pem=[OTHER_PUB, KEY_PUB]).ok
+
+
+def test_a_hold_placed_by_a_second_store_during_a_purge_keeps_the_remaining_files(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    import sealed_ledger.store as store_module
+
+    data, store, path, _ = _ledger(tmp_path)
+    _apply(store, data)
+    real, started = store_module.os.unlink, []
+
+    def unlink(target, *a, **kw):
+        if "ledger-archive" in str(target) and not started:
+            thread = threading.Thread(target=lambda: LedgerStore(path).place_hold(by="counsel", reason="r"))
+            started.append(thread)
+            thread.start()
+            time.sleep(0.3)             # the hold is now waiting for the writer lock this purge holds
+        return real(target, *a, **kw)
+
+    monkeypatch.setattr(store_module.os, "unlink", unlink)
+    with pytest.raises(LegalHoldActive):
+        _purge(store)
+    started[0].join()
+    assert len(_files(data)) == 1
