@@ -260,4 +260,4 @@ def test_the_gb10_sentinel_is_handed_the_proof_recording_flag_off_by_default():
     text = GB10.read_text(encoding="utf-8")
     sentinel = text[text.index("\n  sentinel:\n"):text.index("\n  witness:\n")]
     assert "FIELD_SENTINEL_PROOF: ${FIELD_SENTINEL_PROOF:-off}" in sentinel
-    assert text.count("FIELD_SENTINEL_PROOF:") == 1
+    assert text.count("FIELD_SENTINEL_PROOF: ") == 1
