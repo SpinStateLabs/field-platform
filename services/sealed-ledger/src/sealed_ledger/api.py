@@ -531,6 +531,8 @@ def create_app(store: LedgerStore | None = None, registry: Any = _UNSET,
         dropped and ``caller_unsigned: true`` stamped (a stop is never
         refused by a caller-key fault)."""
         # Phase G C-10 / C-15 (operator_auth.admit_ledger_event): every
+        # ledger.* type is refused from HTTP callers in every mode (the ledger
+        # writes those through its store); every
         # operator.* type is refused from HTTP callers except
         # operator.unauthenticated / operator.refused, which any shared-secret
         # caller may write (reserved keys stripped, ``self_reported`` stamped
