@@ -450,6 +450,9 @@ services:
       FIELD_SENTINEL_JUDGE: ${FIELD_SENTINEL_JUDGE:-off}
       FIELD_JUDGE_MODEL: ${FIELD_JUDGE_MODEL:-claude-sonnet-5}
       FIELD_JUDGE_CONFIDENCE_FLOOR: "${FIELD_JUDGE_CONFIDENCE_FLOOR:-0.8}"
+      # Proof recording on verdict rows (records only, changes no decision). OFF unless the GB10 .env says log;
+      # any other value stops the sentinel at start.
+      FIELD_SENTINEL_PROOF: ${FIELD_SENTINEL_PROOF:-off}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   witness:
     <<: *hardened
