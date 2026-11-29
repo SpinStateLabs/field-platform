@@ -552,6 +552,13 @@ from before Phase G, so an HTTP caller holding the perimeter secret can still
 append an `operator.*` event there, and nothing in the stored event tells it
 apart from one the observer wrote. Read these events from an armed ledger.
 
+`POST /events` refuses every `ledger.*` event type with 403, from every caller and
+in every operator mode: the ledger writes those itself (`/rotate`, `/hold`,
+`/hold/release`, `/retention/apply` and the command line). Under enforcement the
+refusal is ledgered as `operator.refused` (best effort, bounded, as for other
+refusals); with the mode off or log-only it is not ledgered
+(`tests/test_own_event_family.py`).
+
 ## Enforced vs. Declared
 
 | Guarantee | Status | How |

@@ -5,10 +5,12 @@ from __future__ import annotations
 import math
 import sqlite3
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from field_core.delegation import DelegationToken
+from field_core.holder_proof import NO_HOLDER
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tokens (
@@ -32,6 +34,15 @@ CREATE TABLE IF NOT EXISTS token_spend_ceilings (
     token_id      TEXT PRIMARY KEY,
     max_spend_usd REAL NOT NULL
 );
+-- The key a token was bound to at mint (a public-key thumbprint, or the word
+-- that ends a binding), written once with the token. A side table for the
+-- reason above. ``seq`` is the order the rows were written in: it decides what
+-- a later mint inherits, and unlike a bare rowid it survives a VACUUM.
+CREATE TABLE IF NOT EXISTS token_holders (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_id TEXT NOT NULL UNIQUE,
+    holder   TEXT NOT NULL
+);
 """
 
 _SELECT = (
@@ -42,6 +53,19 @@ _SELECT = (
 
 class TokenNotFoundError(Exception):
     pass
+
+
+class HolderChangedError(Exception):
+    """The binding a mint would take is no longer the one it recorded; nothing was stored."""
+
+
+@dataclass(frozen=True)
+class MintHolder:
+    """What a mint says about the holder: what its request named (None: nothing, so inherit) and the binding it has
+    already recorded on the ledger, which is the only one it may store."""
+
+    requested: str | None
+    recorded: str | None
 
 
 def _finite_ceiling(value: float | None) -> float | None:
@@ -92,10 +116,48 @@ class TokenStore:
             max_spend_usd=_finite_ceiling(row["max_spend_usd"]),
         )
 
-    def save(self, token: DelegationToken) -> DelegationToken:
+    def _binding_for(self, agent_id: str, requested: str | None) -> str | None:
+        """The holder a mint for ``agent_id`` takes, to be called with the lock held. A request that names one (the
+        word that ends a binding included) takes it. A request that names none inherits the one written last for any
+        token of this agent, revoked and expired ones included; after the ending word there is nothing to inherit."""
+        if requested is not None:
+            return requested
+        row = self._conn.execute(
+            "SELECT h.holder FROM token_holders h JOIN tokens t ON t.token_id = h.token_id "
+            "WHERE t.agent_id = ? ORDER BY h.seq DESC LIMIT 1",
+            (agent_id,),
+        ).fetchone()
+        if row is None or row[0] == NO_HOLDER:
+            return None
+        return row[0]
+
+    def next_holder(self, agent_id: str, requested: str | None = None) -> str | None:
+        """What ``save`` would bind a mint to now: for the mint's ledger event, which comes before the write."""
+        with self._lock:
+            return self._binding_for(agent_id, requested)
+
+    def holder_of(self, token_id: str) -> str | None:
+        """The thumbprint ``token_id`` is bound to, or None (no row, or the word that ends a binding)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT holder FROM token_holders WHERE token_id = ?", (token_id,)
+            ).fetchone()
+        if row is None or row[0] == NO_HOLDER:
+            return None
+        return row[0]
+
+    def save(self, token: DelegationToken, mint: MintHolder | None = None) -> DelegationToken:
+        """Store ``token``. With ``mint``, the holder is read and written in the same transaction as the token, under
+        the lock, so no other mint can come between; a holder other than the recorded one raises
+        ``HolderChangedError`` and stores nothing. Without it (a re-save) no binding is read or changed."""
         import json
 
         with self._lock, self._conn:
+            holder = None
+            if mint is not None:
+                holder = self._binding_for(token.agent_id, mint.requested)
+                if holder != mint.recorded:
+                    raise HolderChangedError(token.agent_id)
             self._conn.execute(
                 "INSERT INTO tokens VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(token_id) DO UPDATE SET agent_id=excluded.agent_id, granted_by=excluded.granted_by, scope=excluded.scope, issued_at=excluded.issued_at, expires_at=excluded.expires_at, revoked=MAX(tokens.revoked, excluded.revoked), revocation_id=COALESCE(tokens.revocation_id, excluded.revocation_id), revoked_at=COALESCE(tokens.revoked_at, excluded.revoked_at)",  # revocation is monotonic: a stale copy never un-revokes
                 (
@@ -115,6 +177,12 @@ class TokenStore:
                 self._conn.execute(
                     "INSERT OR IGNORE INTO token_spend_ceilings VALUES (?,?)",
                     (token.token_id, token.max_spend_usd),
+                )
+            if holder is not None:
+                # Written once, like the ceiling: nothing later changes or removes it.
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO token_holders (token_id, holder) VALUES (?,?)",
+                    (token.token_id, holder),
                 )
             ceiling = self._conn.execute(
                 "SELECT max_spend_usd FROM token_spend_ceilings WHERE token_id = ?",

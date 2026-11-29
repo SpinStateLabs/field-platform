@@ -29,6 +29,11 @@ A ``ttl_seconds`` too large to represent as a date is **422** (``ttl_seconds is
 out of range``), not an unhandled 500; it is computed after the registry
 lookup (404/409/502) and before the roster steps. Refusals write no ledger event.
 
+``holder``: a mint may bind its token to a public key, by the key's thumbprint,
+or end the agent's binding with ``none``. A mint that says nothing takes the
+binding written last for that agent. The mint's ledger event carries it,
+``/introspect`` returns it, no token answer does. This service checks no proof.
+
 ``max_spend_usd`` (v1.2 D1e): the matched roster row's value is recorded on
 the ledger row (``doa_row``) AND stamped on the token (``DelegationToken.
 max_spend_usd``); ``/introspect`` returns it with ``issued_at``. This service
@@ -71,9 +76,10 @@ from delegation_authority.clients import (
     RegistryUnreachableError,
 )
 from delegation_authority.doa import DoaRosterError, load_roster, roster_path
-from delegation_authority.store import TokenNotFoundError, TokenStore
+from delegation_authority.store import HolderChangedError, MintHolder, TokenNotFoundError, TokenStore
 from field_core.clients import resolve_manifest_detail
 from field_core.delegation import DelegationToken, IntrospectionResult, TokenStatus
+from field_core.holder_proof import WEAK_THUMBPRINTS
 from field_core.validation import parse_expiry
 
 #: PROVISIONAL clause id (no existing D.* id fits a lapsed or overrun manifest
@@ -86,6 +92,11 @@ MANIFEST_EXPIRED = "D.manifest_expired"
 MAX_SCOPE_ENTRIES = 100
 MAX_SCOPE_ENTRY_CHARS = 200
 OAUTH_INTROSPECT_MAX_BODY = 16 * 1024
+#: A holder is an unpadded base64url SHA-256 (43 characters; the last one carries four bits, so only these sixteen
+#: spellings exist) or the word that ends a binding. Anything else could never be matched by a key.
+HOLDER_PATTERN = r"^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|none)$"
+HOLDER_CHANGED_DETAIL = ("the agent's holder binding changed while this token was being minted; "
+                         "nothing was stored, mint again")
 
 
 class MintRequest(BaseModel):
@@ -97,6 +108,17 @@ class MintRequest(BaseModel):
         min_length=1, max_length=MAX_SCOPE_ENTRIES)
     ttl_seconds: int | None = Field(default=None, gt=0)
     expires_at: datetime | None = None
+    holder: str | None = Field(
+        default=None, pattern=HOLDER_PATTERN,
+        description="Thumbprint of the key that will hold the token, or 'none' to end the agent's binding")
+
+    @field_validator("holder")
+    @classmethod
+    def _holder_can_hold(cls, value: str | None) -> str | None:
+        """A small-order public key proves no possession of a secret: its thumbprint binds nothing and is refused."""
+        if value in WEAK_THUMBPRINTS:
+            raise ValueError("a weak public key cannot hold a token")
+        return value
 
     @field_validator("granted_by")
     @classmethod
@@ -388,6 +410,7 @@ def create_app(
             expires_at=expires,
             max_spend_usd=ceiling,
         )
+        holder = _store().next_holder(token.agent_id, req.holder)
         try:
             app.state.ledger.append(
                 "delegation.mint",
@@ -398,6 +421,8 @@ def create_app(
                     "expires_at": token.expires_at.isoformat(),
                     "doa_checked": doa_checked,
                     "doa_row": doa_row,
+                    # present only when there is one: an unbound mint's event is as it was
+                    **({} if holder is None else {"holder": holder}),
                 },
                 # keyed by the registry record's own id (the request's, already inside the rule, if it names none)
                 agent_id=record["agent_id"] if registry_id_ok(record.get("agent_id")) else token.agent_id,
@@ -405,7 +430,10 @@ def create_app(
         except LedgerUnreachableError as exc:
             # Fail closed: unauditable authority must not exist.
             raise HTTPException(502, f"ledger unreachable — refusing to mint: {exc}")
-        return _store().save(token)
+        try:
+            return _store().save(token, MintHolder(requested=req.holder, recorded=holder))
+        except HolderChangedError:
+            raise HTTPException(409, HOLDER_CHANGED_DETAIL)
 
     @app.get("/tokens", response_model=list[DelegationToken])
     def list_tokens(agent_id: str | None = None) -> list[DelegationToken]:
@@ -514,6 +542,7 @@ def create_app(
             reason=None if status is TokenStatus.ACTIVE else f"token is {status.value}",
             issued_at=token.issued_at,
             max_spend_usd=token.max_spend_usd,
+            holder=_store().holder_of(token.token_id),
         )
 
     @app.post("/oauth/introspect", response_model=None)

@@ -191,6 +191,10 @@ REJECTED_SCOPES = frozenset({"assert_operator"})
 #: attempt. Exact spelling only; every other ``operator.*`` type is refused.
 SELF_REPORTABLE_EVENT_TYPES = frozenset({"operator.unauthenticated", "operator.refused"})
 
+#: Event types under this prefix are the ledger's own records (rotation, retention, legal hold). The ledger writes them
+#: through its store; ``POST /events`` accepts none of them, from any caller, in any mode.
+LEDGER_OWN_PREFIX = "ledger."
+
 #: A row's ``event_prefixes`` entry: dotted lower-case segments ending in ".".
 _EVENT_PREFIX_RE = re.compile(r"^[a-z0-9_-]+\.(?:[a-z0-9_-]+\.)*$")
 MAX_EVENT_PREFIX_LEN = 64
@@ -621,8 +625,9 @@ def _sealed_prefix_form(event_type: str) -> str:
 
 def admit_ledger_event(event_type: str, payload: dict, headers) -> dict:
     """C-10: the sealed-ledger's ``POST /events`` policy, as one call. Returns
-    the payload to store or raises OperatorRefused(403). Flags OFF: the
-    payload object itself, nothing refused (byte-identical to pre-Phase-G).
+    the payload to store or raises OperatorRefused(403). Every ``ledger.*``
+    type is refused from every HTTP caller, in every mode. Flags OFF, any
+    other type: the payload object itself, nothing else refused.
 
     * ``operator.*`` types are refused from every HTTP caller, whatever it
       holds, except the exact types in SELF_REPORTABLE_EVENT_TYPES. Those are
@@ -636,6 +641,8 @@ def admit_ledger_event(event_type: str, payload: dict, headers) -> dict:
       every depth (the loss is logged once).
     * The registry is read only when the decision needs it (a reserved key is
       present, or a self-reportable record must be stamped)."""
+    if _sealed_prefix_form(event_type).startswith(LEDGER_OWN_PREFIX):
+        raise OperatorRefused(403, FORBIDDEN_DETAIL)
     if mode() == OFF:
         return payload
     if _sealed_prefix_form(event_type).startswith("operator."):

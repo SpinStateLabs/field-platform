@@ -48,6 +48,7 @@ NOT_REQUIRED = {
     "FORCE_GATEWAY_TOOL_CHECK": "meaningful only with FORCE_GATEWAY_ENFORCE, which is required",
     "FIELD_SENTINEL_MODE": "the default is already the safe value (enforce)",
     "FIELD_SENTINEL_JUDGE": "the default off adds no check the deterministic sentinel lacks",
+    "FIELD_SENTINEL_PROOF": "off is the only off value; log records on the verdict row and changes no decision",
 }
 # OTHER: not a posture switch (a tunable, a path, an identifier or a credential for an optional feature).
 OTHER = {
@@ -253,3 +254,10 @@ def test_every_required_boolean_has_a_parser_row():
 def test_the_overlay_header_says_the_guard_covers_every_compose_command():
     head = REQUIRED_FILE.read_text(encoding="utf-8").split("services:", 1)[0]
     assert "EVERY compose command" in head and "`down`" in head
+
+
+def test_the_gb10_sentinel_is_handed_the_proof_recording_flag_off_by_default():
+    text = GB10.read_text(encoding="utf-8")
+    sentinel = text[text.index("\n  sentinel:\n"):text.index("\n  witness:\n")]
+    assert "FIELD_SENTINEL_PROOF: ${FIELD_SENTINEL_PROOF:-off}" in sentinel
+    assert text.count("FIELD_SENTINEL_PROOF: ") == 1
