@@ -44,7 +44,7 @@ def _apply(store, data, **kw):
 def _purge(store, **kw):
     return store.purge_archived_segments(
         older_than_days=kw.pop("days", 1), operator="ops", private_key_pem=kw.pop("key", KEY_PRIV),
-        now=kw.pop("now", FUTURE))
+        old_public_keys=kw.pop("old_keys", ()), now=kw.pop("now", FUTURE))
 
 
 def _anchors(tmp_path, hashes, *positions):
@@ -319,6 +319,7 @@ def test_a_resigned_record_cannot_make_an_invented_hash_verify(tmp_path, purged)
 
 
 def test_a_resigned_record_named_again_by_a_second_event_is_refused(tmp_path):
+    # only the box itself can write such an event: POST /events refuses ledger.* (test below)
     import hashlib
 
     data, store, path, hashes = _ledger(tmp_path)
@@ -363,7 +364,10 @@ def test_a_changed_anchor_key_does_not_stop_deletion_and_both_keys_verify(tmp_pa
     anchors = _anchors(tmp_path, hashes, 2)
     _apply(store, data)
     store.write_closeouts(KEY_PRIV)
-    assert _purge(store, key=OTHER_PRIV)["purged_segments"] == [1, 2]
+    with pytest.raises(ArchiveRefused, match="no known anchor key"):
+        _purge(store, key=OTHER_PRIV)                                   # the old public key is not listed
+    assert len(_files(data)) == 2
+    assert _purge(store, key=OTHER_PRIV, old_keys=(KEY_PUB,))["purged_segments"] == [1, 2]
     fresh = LedgerStore(path)
     assert not verify_anchors(fresh, anchors, public_key_pem=KEY_PUB, closeout_public_key_pem=OTHER_PUB).ok
     assert verify_anchors(fresh, anchors, public_key_pem=KEY_PUB, closeout_public_key_pem=[OTHER_PUB, KEY_PUB]).ok
@@ -392,3 +396,79 @@ def test_a_hold_placed_by_a_second_store_during_a_purge_keeps_the_remaining_file
         _purge(store)
     started[0].join()
     assert len(_files(data)) == 1
+
+
+# ------------------------------------------------------------------ second review: H2, H3, M
+
+
+@pytest.mark.parametrize("event_type", ["ledger.segment.closed_out", "ledger.retention.applied", "ledger.retention.carried",
+                                        "ledger.retention.purged", "ledger.segment.rotated", "ledger.legal_hold.released",
+                                        "ledger.anything"])
+def test_no_http_caller_can_write_a_ledger_event(tmp_path, monkeypatch, event_type):
+    data, store, _, _ = _ledger(tmp_path)
+    for name in ("FIELD_SHARED_SECRET", "FIELD_OPERATOR_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    before = len(list(store.events()))
+    response = TestClient(create_app(store=store)).post(
+        "/events", json={"event_type": event_type, "payload": {"closeout_evidence": [{"n": 1, "sha256": "0" * 64}]}})
+    assert response.status_code == 403, response.text
+    assert len(list(store.events())) == before
+
+
+@pytest.mark.parametrize("stop_at", ["archive.committed", "archive.moved"])
+def test_a_run_stopped_while_archiving_the_evidence_segment_leaves_a_verifiable_ledger(tmp_path, monkeypatch, stop_at):
+    import sealed_ledger.store as store_module
+
+    data, store, path, hashes = _ledger(tmp_path)
+    anchors = _anchors(tmp_path, hashes, 2, 6)
+    _apply(store, data)
+    _purge(store)                                   # the evidence now sits in the open segment
+    store.rotate(private_key_pem=KEY_PRIV, operator="ops", reason="close the evidence segment")
+
+    class Stopped(BaseException):
+        pass
+
+    def crash(name):
+        if name == stop_at:
+            raise Stopped()
+
+    monkeypatch.setattr(store_module, "_crash_point", crash)
+    with pytest.raises(Stopped):
+        _apply(store, data)
+    monkeypatch.undo()
+    fresh = LedgerStore(path)
+    assert fresh.verify().ok, fresh.verify().reason
+    assert verify_anchors(fresh, anchors, public_key_pem=KEY_PUB).ok
+    _apply(fresh, data)
+    _purge(fresh)
+    again = LedgerStore(path)
+    assert again.verify().ok and verify_anchors(again, anchors, public_key_pem=KEY_PUB).ok
+
+
+def test_a_garbage_signature_claiming_another_key_deletes_nothing(tmp_path):
+    data, store, path, _ = _ledger(tmp_path)
+    _apply(store, data)
+    store.write_closeouts(KEY_PRIV)
+    target = closeout_path_for(path, 1)
+    record = json.loads(target.read_text(encoding="utf-8"))
+    record.update(signature="AAAA", key_fingerprint="0" * 64)
+    # as the review did: written before it is ever named
+    other = tmp_path / "second"
+    d2, s2, p2, _ = _ledger(other)
+    _apply(s2, d2)
+    closeout_path_for(p2, 1).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(ArchiveRefused):
+        _purge(s2, old_keys=(OTHER_PUB,))
+    assert len(_files(d2)) == 2
+
+
+def test_an_unreadable_old_key_file_deletes_nothing(tmp_path, monkeypatch):
+    from sealed_ledger.api import old_anchor_public_keys
+
+    monkeypatch.setenv("FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS", str(tmp_path / "absent.pem"))
+    with pytest.raises(NoAnchorKey):
+        old_anchor_public_keys()
+    pem = tmp_path / "old.pem"
+    pem.write_text(OTHER_PUB, encoding="ascii")
+    monkeypatch.setenv("FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS", f"{pem}, ,")
+    assert old_anchor_public_keys() == (OTHER_PUB,)

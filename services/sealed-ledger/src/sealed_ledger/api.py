@@ -26,6 +26,7 @@ from field_core.buildinfo import build_sha
 from pydantic import BaseModel, Field, StrictBool, TypeAdapter, field_validator, model_serializer
 
 from field_core.ledger import ChainVerification, LedgerEvent, reject_non_finite, reject_too_deep
+from field_core.signing import key_fingerprint
 from sealed_ledger import __version__, operator_observer
 from sealed_ledger.retention import RetentionCheck, purge_refusal, retention_check
 from sealed_ledger.store import (
@@ -33,6 +34,7 @@ from sealed_ledger.store import (
     MAX_RETENTION_DAYS,
     REQUIRE_CALLER_SIGNATURE_ENV,
     REQUIRE_SIGNING_ENV,
+    RESERVED_EVENT_PREFIX,
     SEAL_UNSIGNED,
     SIGN_KEY_ENV,
     ArchiveRefused,
@@ -56,6 +58,7 @@ from sealed_ledger.store import (
 
 ANCHOR_KEY_ENV = "FIELD_LEDGER_ANCHOR_KEY"
 ARCHIVE_DIR_ENV = "FIELD_LEDGER_ARCHIVE_DIR"
+OLD_ANCHOR_KEYS_ENV = "FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS"
 _UNSET: Any = object()
 _PURGE_REPLIES = (
     (LegalHoldActive, 423, "a legal hold is in place: the purge stopped"),
@@ -348,6 +351,22 @@ def default_archive_dir() -> Path:
     return Path(raw) if raw else data_root() / "ledger-archive"
 
 
+def old_anchor_public_keys() -> tuple[str, ...]:
+    """The PEM files named (comma-separated) by FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS: public halves of anchor keys
+    used before. One that cannot be read is ``NoAnchorKey``: a purge then deletes nothing."""
+    pems: list[str] = []
+    for name in os.environ.get(OLD_ANCHOR_KEYS_ENV, "").split(","):
+        if not name.strip():
+            continue
+        try:
+            pem = Path(name.strip()).read_text(encoding="ascii")
+            key_fingerprint(pem)
+        except (OSError, UnicodeError, ValueError, TypeError, UnsupportedAlgorithm) as exc:
+            raise NoAnchorKey(f"an old anchor public key is unusable ({type(exc).__name__})") from None
+        pems.append(pem)
+    return tuple(pems)
+
+
 def load_anchor_key(key_path: str | Path | None = None) -> str:
     """The rotation signing key: the PEM file ``key_path``, else the one named
     by FIELD_LEDGER_ANCHOR_KEY, read on every call (the served route calls it
@@ -576,6 +595,9 @@ def create_app(store: LedgerStore | None = None, registry: Any = _UNSET,
         def run() -> Response:
             if not req.event_type.strip():
                 raise HTTPException(status_code=422, detail="event_type must not be blank")
+            if req.event_type.startswith(RESERVED_EVENT_PREFIX):
+                raise HTTPException(status_code=403,
+                                    detail="event types under 'ledger.' are written by the ledger itself")
             event = _store().append_for_caller(
                 event_type=req.event_type, payload=payload, agent_id=req.agent_id,
                 claim=req.caller_claim(),
@@ -793,7 +815,8 @@ def create_app(store: LedgerStore | None = None, registry: Any = _UNSET,
             raise HTTPException(status_code=422, detail="operator must not be blank")
         try:
             result = _store().purge_archived_segments(
-                older_than_days=req.days, operator=req.operator, private_key_pem=load_anchor_key())
+                older_than_days=req.days, operator=req.operator, private_key_pem=load_anchor_key(),
+                old_public_keys=old_anchor_public_keys())
         except (LegalHoldActive, ArchiveRefused, NoAnchorKey, LedgerBusy, SigningRequired, LedgerCorrupt, OSError) as exc:
             # fixed texts only, in the reply (no path, file or stored text); the log gets the class name
             _log.warning("retention purge stopped (%s)", type(exc).__name__)

@@ -352,7 +352,11 @@ archived segment only for a segment with such a record (`--closeout-pubkey`; `ve
   write the ledger's files and holds the anchor key can still rewrite chain and record together; only an anchor taken
   AFTER the record was named, and kept outside the estate, shows that.
 
-Changing the anchor key: keep every old public key and pass each with `--closeout-pubkey`; records are never rewritten.
+Changing the anchor key: keep every old public key, list the files in `FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS` (a purge
+refuses a record that verifies under no known key) and pass each to verify with `--closeout-pubkey`; records are never
+rewritten. Event types under `ledger.` are written by the ledger only: `POST /events` answers 403 for them. Once
+close-out records are in use, the evidence (the segment being archived included) is written into the open segment
+(`ledger.retention.carried`) before each segment is committed to the archive.
 Purge deletes the archive file and keeps the record and the sidecar. **`days` is not a floor:** the route does not hold
 it to `FIELD_LEDGER_RETENTION_DAYS`, and anyone with the `retention` scope may archive and delete at once (`days` 0).
 A legal hold placed while a purge runs stops it between two files. Nothing schedules a purge; the open segment never
