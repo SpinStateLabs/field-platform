@@ -27,10 +27,9 @@ memory size, the volume id. Fill them in at run time; do not guess them.
       `--build-arg FIELD_BUILD_SHA=$(git rev-parse HEAD)`. Without the build arg every `/health` reports `unknown`.
 - [ ] Start a service-less smoke machine from that exact image (no `--port`, no volume). Run `estate_probe.py health
       --expect-build-sha <deploy SHA>` inside it, read VmRSS, run the next item, then destroy the machine.
-- [ ] **Required on every engine upgrade: sentinel URL log check**, inside that smoke machine (never the public one).
-      Put `tools/image_checks/sentinel_url_log_cases.py` and `sentinel_url_log_transport.py` from the clean worktree
-      into `/tmp` (`fly ssh sftp put`), then run each with `fly ssh console -C "python -B /tmp/<file>"`. Both must
-      exit 0; record the two RESULT / FINDINGS lines. Any other result stops the deploy.
+- [ ] **Required on every engine upgrade: sentinel URL log check**, against that smoke machine (never the public one),
+      from the clean worktree: `bash tools/image_checks/sentinel_url_log_fly.sh force-field-sandbox <smoke machine id>`.
+      It must end in `sentinel URL log check PASSED` and exit 0; record its output. Any other result stops the deploy.
 - [ ] Image carries `integration/fly/entrypoint.sh` with the per-process identities (C-5), or the Phase G arming below
       does not apply. Check with `tools/fly_identity_check.py --expect none` inside the smoke machine.
 
