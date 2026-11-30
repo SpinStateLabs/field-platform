@@ -20,6 +20,7 @@ chained record. `verify` walks the chain and reports the **first break**.
 | `/hold` | POST | Place the legal hold. Body `{by, reason}` (non-blank, else 422). Writes `legal_hold.json`, then the `ledger.legal_hold.placed` event; 201 with the record; 409 if a hold is already in place |
 | `/hold/release` | POST | Release it. Body `{by}` (non-blank). Writes the `ledger.legal_hold.released` event, then removes the marker; 409 if there is no hold |
 | `/retention/apply` | POST | Archive closed segments. Body `{days, operator, archive_dir?, allow_external?}` (`days` ≥ 0; `archive_dir` default `FIELD_LEDGER_ARCHIVE_DIR`, else `FIELD_DATA_DIR/ledger-archive`, a path on the LEDGER HOST; `allow_external` must be the JSON literal `true`). 200 `{archived_segments, completed_moves, pending_moves, archive_dir, retention_event_hash}`; 423 legal hold; 422 archive dir inside the live ledger dir, outside `FIELD_DATA_DIR` without `allow_external`, on another filesystem, or a file that would be overwritten; 503 busy; 500 a segment that does not verify (not archived) |
+| `/retention/purge` | POST | **Shared sandbox only** (403 elsewhere). DELETE the archive files of segments closed more than `days` ago. Body `{days, operator}`; scope `retention`. Needs the anchor key. Ledgered before (`ledger.retention.purge`) and after (`ledger.retention.purged`). 423 under a legal hold; 422 when a segment cannot be proven safe to delete (nothing deleted); 503 busy or no anchor key |
 | `/retention/check` | GET | Always 200. The estate policy `FIELD_LEDGER_RETENTION_DAYS` vs every registered agent's manifest `ledger.retention_days` (registry list, then the shared B0 resolver): `status` `ok` / `violation` / `no_estate_policy` / `unresolvable` / `unavailable`, `offending`, `unresolvable`, `agents_without_manifest`, plus `earliest_live_index`, `earliest_live_ts`, `segments`, `archived_segments`, `pending_moves`, `legal_hold`. `ok` is true only for `ok` |
 | `/health` | GET | Liveness + `event_count` (GLOBAL chain length, = `/verify` length) + head hash + `earliest_live_index` / `earliest_live_ts`, from a cache (sentinel uses this). F2 adds `appendable`, `signing` (`on`/`off`/`error`), `key_fingerprint`, `seal_algorithm` (`ed25519-signed-chain` when signing is on, else `sha-256-chain`), `require_signing`, and `key_error` only when `signing` is `error` |
 
@@ -338,6 +339,36 @@ service at startup, only if a rotation is pending) finishes or undoes it.
 Readers take no lock: each read is a snapshot validated against the journal
 bytes and the existence of the two paths a rotation changes; on Windows every
 read opens files with FILE_SHARE_DELETE so it never blocks the rename.
+
+**Close-out records and purge.** When an anchor key is configured, retention apply writes
+`<stem>-<n>.closeout.json` beside the open segment for each archived segment (identity, digest, every event hash,
+signed with the anchor key) and names the record's sha-256 in the chain (`ledger.segment.closed_out`; later retention
+events carry the name forward). `ledger verify --anchors` and `ledger verify-witness` accept an anchor inside an
+archived segment only for a segment with such a record (`--closeout-pubkey`; `verify` defaults to `--pubkey`):
+
+- **file still there:** the hash is read from the file, and a record that disagrees with it is refused;
+- **file purged:** the record is used only if the live chain names exactly that record. The check then uses the
+  record signature and that event. An anchor taken after the record was named and kept outside the estate is checked
+  independently.
+
+Changing the anchor key: keep every old public key, list the files in `FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS` (a purge
+refuses a record that verifies under no known key) and pass each to verify with `--closeout-pubkey`; records are never
+rewritten. Event types under `ledger.` are written by the ledger only: `POST /events` answers 403 for them. Once
+close-out records are in use, what is already known is written into the open segment (`ledger.retention.carried`)
+before each segment is committed to the archive. A segment whose run was stopped between its commit and its event is
+never deleted by a purge: it is returned in `unproven_segments`, listed in that run's
+`ledger.retention.purged` event (written even when nothing else is due) and needs a person.
+
+**Settling an unproven segment.** Whoever runs the purge treats a non-empty `unproven_segments` as an alert.
+No command removes such a segment, and deleting its file by hand makes `ledger verify` fail: do not delete it.
+The person (1) runs `ledger verify` and stops if it is not OK, (2) checks that the file's sha-256 is the
+`archived_sha256` that `<stem>.segments.journal` holds for that segment, (3) keeps the file and records the
+segment number and the reason. It stays until a change to the ledger can name and remove it, so no removal
+time may be promised that covers it.
+Purge deletes the archive file and keeps the record and the sidecar. `days` is the caller's choice (scope `retention`): the route
+does not hold it to `FIELD_LEDGER_RETENTION_DAYS`, and 0 covers every archived segment.
+A legal hold placed while a purge runs stops it between two files. Nothing schedules a purge; the open segment never
+ages out; exports, backups and volume snapshots keep their copies.
 
 **Retention apply** (`ledger retention apply --days N`, `POST /retention/apply`)
 archives closed segments whose `closed_at` is more than N days old, oldest

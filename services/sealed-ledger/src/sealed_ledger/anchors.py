@@ -152,6 +152,7 @@ def verify_anchors(
     anchors_path: str | Path,
     public_key_pem: str | None = None,
     min_anchors: int | None = None,
+    closeout_public_key_pem: str | list[str] | None = None,
 ) -> AnchorVerification:
     """The current chain must still contain every anchored (position, hash).
 
@@ -232,6 +233,11 @@ def verify_anchors(
                 f"{anchor.chain_length}, current {length} (history erased)",
             )
         actual = snap.hash_at(anchor.chain_length - 1)
+        why = None
+        if actual == "archived":    # accepted only from the segment's signed close-out record
+            closed_out, why = snap.closed_out_hash(anchor.chain_length - 1,
+                                                   closeout_public_key_pem or public_key_pem)
+            actual = closed_out or "archived"
         if actual == "archived":
             entry = snap.archived_entry_for(anchor.chain_length - 1) or {}
             return AnchorVerification(
@@ -239,7 +245,7 @@ def verify_anchors(
                 first_failure=f"anchor {i}: position {anchor.chain_length} (global index "
                 f"{anchor.chain_length - 1}) is in archived segment {entry.get('n')} "
                 f"(archived_to {entry.get('archived_to')}) — verify it against the archive "
-                "with ledger verify --path <archived file>, not the live chain",
+                f"with ledger verify --path <archived file>, not the live chain ({why})",
             )
         if actual is None:
             return AnchorVerification(

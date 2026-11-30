@@ -417,7 +417,8 @@ def select_anchors(events: list[Any], estate: str) -> list[dict[str, Any]]:
 
 
 def check_anchor(payload: dict[str, Any], snap: Snapshot, local_length: int,
-                 public_key_pem: str | None, public_fingerprint: str | None) -> str | None:
+                 public_key_pem: str | None, public_fingerprint: str | None,
+                 closeout_public_key_pem: str | list[str] | None = None) -> str | None:
     """None if the anchor holds against the local chain, else why not."""
     length, head = payload.get("length"), payload.get("head_hash")
     if type(length) is not int or length < 0:
@@ -439,11 +440,15 @@ def check_anchor(payload: dict[str, Any], snap: Snapshot, local_length: int,
         return f"witnessed a future head: length {length} > local length {local_length}"
     index = length - 1
     actual = snap.hash_at(index)
+    why = None
+    if actual == "archived":    # accepted only from the segment's signed close-out record (the witnessed estate's key)
+        closed_out, why = snap.closed_out_hash(index, closeout_public_key_pem)
+        actual = closed_out or "archived"
     if actual == "archived":
         entry = snap.archived_entry_for(index) or {}
         return (f"global index {index} is in archived segment {entry.get('n')} (archived_to "
                 f"{entry.get('archived_to')}) — NOT checked against the live chain; verify it with "
-                "ledger verify --path <archived file>")
+                f"ledger verify --path <archived file> ({why})")
     if actual is None:
         return f"global index {index} is missing from the live chain (segment file absent)"
     if actual != head:
@@ -463,7 +468,8 @@ class WitnessVerification:
 
 def verify_witness(snap: Snapshot, anchors: list[dict[str, Any]], estate: str,
                    public_key_pem: str | None = None,
-                   verified_length: int | None = None) -> WitnessVerification:
+                   verified_length: int | None = None,
+                   closeout_public_key_pem: str | list[str] | None = None) -> WitnessVerification:
     """``verified_length``: the length the caller's chain verification covered. An
     anchor is never checked against events appended after that verification."""
     fingerprint = key_fingerprint(public_key_pem) if public_key_pem is not None else None
@@ -473,7 +479,7 @@ def verify_witness(snap: Snapshot, anchors: list[dict[str, Any]], estate: str,
     first_failure = None
     for k, event in enumerate(anchors):
         payload = event["payload"]
-        problem = check_anchor(payload, snap, local_length, public_key_pem, fingerprint)
+        problem = check_anchor(payload, snap, local_length, public_key_pem, fingerprint, closeout_public_key_pem)
         name = (f"anchor {k} (event {str(event.get('hash'))[:12]}…, ts {event.get('ts')}, "
                 f"observed_at {payload.get('observed_at')})")
         if problem is None:

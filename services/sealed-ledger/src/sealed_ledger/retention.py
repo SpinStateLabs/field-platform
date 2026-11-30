@@ -19,9 +19,26 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from field_core import operator_auth
 from field_core.clients import resolve_manifest_detail
 
 RETENTION_ENV = "FIELD_LEDGER_RETENTION_DAYS"
+#: Purge (DELETING archived segments) is for the shared sandbox only. Both must name it: the estate's own
+#: configuration and the app name the platform sets on the running machine.
+PURGE_ENV = "FIELD_LEDGER_PURGE_ESTATE"
+PLATFORM_APP_ENV = "FLY_APP_NAME"
+SANDBOX_APP = "force-field-sandbox"
+
+
+def purge_refusal(environ, operator_mode: str) -> str | None:
+    """Why this process may not purge, or None. Fixed texts: no value is echoed."""
+    if environ.get(PURGE_ENV) != SANDBOX_APP:
+        return f"retention purge is not configured on this estate ({PURGE_ENV})"
+    if environ.get(PLATFORM_APP_ENV) != SANDBOX_APP:
+        return "retention purge runs only on the shared sandbox app"
+    if operator_mode != operator_auth.ENFORCE:
+        return "retention purge needs operator authentication in enforce mode"
+    return None
 
 Status = Literal["ok", "violation", "no_estate_policy", "unresolvable", "unavailable"]
 
