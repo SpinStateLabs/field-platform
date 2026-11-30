@@ -1,0 +1,55 @@
+# Fly.io Machine config: the FIELD estate of force-field.ai's portal (app ff-field-prod). Everything but the app name
+# and the machine size equals fly.toml, and a test holds it so; read fly.toml for why each setting is what it is.
+#
+# One shared CPU and 2 GB (free memory was under a quarter at 1 GB with thirteen services, 2026-11-30). Deploy the
+# image that was verified, by digest, from the repo root, and read the size back afterwards:
+#
+#   fly deploy . -c integration/fly/fly.portal.toml --ha=false --image registry.fly.io/<app>@sha256:<digest>
+#   fly scale show -a ff-field-prod
+
+app = "ff-field-prod"
+primary_region = "yyz"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  FIELD_SENTINEL_MODE = "enforce"
+  FIELD_LEDGER_RETENTION_DAYS = "2555"
+  FIELD_LEDGER_ANCHOR_KEY = "/data/keys/ledger-anchor.pem"
+
+[http_service]
+  internal_port = 8080          # Caddy — the container's only 0.0.0.0 listener
+  force_https = true            # TLS terminates at the Fly edge
+  auto_stop_machines = "off"    # the estate is stateful and always-on
+  min_machines_running = 1
+
+[[http_service.checks]]
+  grace_period = "60s"
+  interval = "30s"
+  method = "GET"
+  timeout = "5s"
+  path = "/registry/health"
+
+[[http_service.checks]]
+  grace_period = "60s"
+  interval = "30s"
+  method = "GET"
+  timeout = "5s"
+  path = "/ledger/health"
+
+[[http_service.checks]]
+  grace_period = "60s"
+  interval = "30s"
+  method = "GET"
+  timeout = "5s"
+  path = "/sentinel/health"
+
+[[mounts]]
+  source = "ff_data"
+  destination = "/data"         # FIELD_DATA_DIR — every service's state
+
+[[vm]]
+  memory = "2gb"
+  cpu_kind = "shared"
+  cpus = 1

@@ -119,6 +119,16 @@ this one is read only by `entrypoint.sh`. Before arming on a live estate, check
 - **Paid tiers get a dedicated Machine each** — clone this pattern (new Fly
   app, new volume, new secret, same image), one estate per customer.
 
+### The portal's own estate (`ff-field-prod`)
+
+Its config is `fly.portal.toml` (this file's settings with its app name and one shared CPU, 2 GB). Always name it, with
+the verified image by digest; a deploy with `fly.toml` would target the sandbox, and a deploy without a size in a file
+restores that file's size:
+
+```sh
+fly deploy . -c integration/fly/fly.portal.toml --ha=false --image registry.fly.io/<app>@sha256:<digest>
+```
+
 ## LIMITS
 
 - **Single machine, single writer — by design.** The ledger and every other

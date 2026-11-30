@@ -1555,6 +1555,7 @@ REVIEWED_NON_TOPOLOGY: dict[str, tuple[str, bool]] = {
     "plugins/field-agent/templates/rest_api.sh": ("client template that sends the shared secret; deploys nothing", True),
     "services/delegation-authority/demo.sh": ("local demo script for one service; not a deployed estate", True),
     "services/force-gateway/demo.sh": ("local demo script for one service; not a deployed estate", True),
+    "integration/fly/fly.portal.toml": ("the portal estate (ff-field-prod): equal to the fly topology's fly.toml but for the app name and the machine size (tools/tests/test_fly_portal_toml.py holds it so), with the same image and entrypoint, so the fly topology's analysis is its analysis", False),
     "integration/demo/docker-compose.gb10.required.yml": ("posture guard layered LAST on the gb10 topology (C-241): only `${VAR:?}` entries, so it can fail an `up` but arm nothing; tools/tests/test_gb10_required_posture.py pins its content", True),
 }
 
