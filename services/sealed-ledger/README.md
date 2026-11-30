@@ -347,18 +347,26 @@ events carry the name forward). `ledger verify --anchors` and `ledger verify-wit
 archived segment only for a segment with such a record (`--closeout-pubkey`; `verify` defaults to `--pubkey`):
 
 - **file still there:** the hash is read from the file, and a record that disagrees with it is refused;
-- **file purged:** the record is used only if the live chain names exactly that record. **What it then rests on is the
-  estate's own signature and that event.** The events are gone, so their content cannot be re-verified. Whoever can
-  write the ledger's files and holds the anchor key can still rewrite chain and record together; only an anchor taken
-  AFTER the record was named, and kept outside the estate, shows that.
+- **file purged:** the record is used only if the live chain names exactly that record. The check then uses the
+  record signature and that event. An anchor taken after the record was named and kept outside the estate is checked
+  independently.
 
 Changing the anchor key: keep every old public key, list the files in `FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS` (a purge
 refuses a record that verifies under no known key) and pass each to verify with `--closeout-pubkey`; records are never
 rewritten. Event types under `ledger.` are written by the ledger only: `POST /events` answers 403 for them. Once
-close-out records are in use, the evidence (the segment being archived included) is written into the open segment
-(`ledger.retention.carried`) before each segment is committed to the archive.
-Purge deletes the archive file and keeps the record and the sidecar. **`days` is not a floor:** the route does not hold
-it to `FIELD_LEDGER_RETENTION_DAYS`, and anyone with the `retention` scope may archive and delete at once (`days` 0).
+close-out records are in use, what is already known is written into the open segment (`ledger.retention.carried`)
+before each segment is committed to the archive. A segment whose run was stopped between its commit and its event is
+never deleted by a purge: it is returned in `unproven_segments`, listed in that run's
+`ledger.retention.purged` event (written even when nothing else is due) and needs a person.
+
+**Settling an unproven segment.** Whoever runs the purge treats a non-empty `unproven_segments` as an alert.
+No command removes such a segment, and deleting its file by hand makes `ledger verify` fail: do not delete it.
+The person (1) runs `ledger verify` and stops if it is not OK, (2) checks that the file's sha-256 is the
+`archived_sha256` that `<stem>.segments.journal` holds for that segment, (3) keeps the file and records the
+segment number and the reason. It stays until a change to the ledger can name and remove it, so no removal
+time may be promised that covers it.
+Purge deletes the archive file and keeps the record and the sidecar. `days` is the caller's choice (scope `retention`): the route
+does not hold it to `FIELD_LEDGER_RETENTION_DAYS`, and 0 covers every archived segment.
 A legal hold placed while a purge runs stops it between two files. Nothing schedules a purge; the open segment never
 ages out; exports, backups and volume snapshots keep their copies.
 
@@ -574,6 +582,13 @@ Limit: with the ledger's own operator mode OFF, `POST /events` is unchanged
 from before Phase G, so an HTTP caller holding the perimeter secret can still
 append an `operator.*` event there, and nothing in the stored event tells it
 apart from one the observer wrote. Read these events from an armed ledger.
+
+`POST /events` refuses every `ledger.*` event type with 403, from every caller and
+in every operator mode: the ledger writes those itself (`/rotate`, `/hold`,
+`/hold/release`, `/retention/apply` and the command line). Under enforcement the
+refusal is ledgered as `operator.refused` (best effort, bounded, as for other
+refusals); with the mode off or log-only it is not ledgered
+(`tests/test_own_event_family.py`).
 
 ## Enforced vs. Declared
 

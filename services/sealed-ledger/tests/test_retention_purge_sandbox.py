@@ -88,7 +88,8 @@ def test_anchors_verify_after_archive_and_after_purge(tmp_path):
     assert checked.ok and checked.signatures_checked == 5
     types = [e.event_type for e in fresh.events()]
     assert types.index("ledger.retention.purge") < types.index("ledger.retention.purged")
-    assert _purge(store) == {"purged_segments": [], "intent_event_hash": None, "purged_event_hash": None}
+    assert _purge(store) == {"purged_segments": [], "unproven_segments": [], "intent_event_hash": None,
+                             "purged_event_hash": None}
 
 
 def test_a_closeout_is_accepted_only_with_the_right_key_and_the_right_hash(tmp_path):
@@ -106,7 +107,7 @@ def test_a_closeout_is_accepted_only_with_the_right_key_and_the_right_hash(tmp_p
     assert not result.ok and "REWRITTEN" in result.first_failure
 
 
-@pytest.mark.parametrize("change", ["hash", "head", "sha", "number", "short", "signature", "garbage"])
+@pytest.mark.parametrize("change", ["hash", "head", "sha", "number", "short", "signature", "unreadable"])
 def test_an_edited_closeout_is_refused(tmp_path, change):
     data, store, path, hashes = _ledger(tmp_path)
     anchors = _anchors(tmp_path, hashes, 2)
@@ -126,7 +127,7 @@ def test_an_edited_closeout_is_refused(tmp_path, change):
         record["hashes"] = record["hashes"][:2]
     elif change == "signature":
         record["signature"] = "AAAA"
-    target.write_text("{" if change == "garbage" else json.dumps(record), encoding="utf-8")
+    target.write_text("{" if change == "unreadable" else json.dumps(record), encoding="utf-8")
     assert not verify_anchors(store, anchors, public_key_pem=KEY_PUB).ok
     with pytest.raises(ArchiveRefused):
         _purge(store)
@@ -258,7 +259,7 @@ def test_the_served_route_on_the_sandbox_replies_with_fixed_texts(tmp_path, monk
     key.write_text(KEY_PRIV, encoding="ascii")
     monkeypatch.setenv("FIELD_LEDGER_ANCHOR_KEY", str(key))
     if break_it == "hold":
-        store.place_hold(by="counsel", reason="SECRET-REASON")
+        store.place_hold(by="counsel", reason="HOLD-REASON")
     elif break_it == "file":
         target = data / "ledger-archive" / _files(data)[0]
         target.write_bytes(target.read_bytes() + b"\n")
@@ -266,8 +267,8 @@ def test_the_served_route_on_the_sandbox_replies_with_fixed_texts(tmp_path, monk
         monkeypatch.setenv("FIELD_LEDGER_ANCHOR_KEY", str(tmp_path / "absent.pem"))
     response = TestClient(create_app(store=store)).post("/retention/purge", json={"days": 0, "operator": "o"})
     assert response.status_code == status, response.text
-    for leaked in ("SECRET-REASON", str(tmp_path), "events-1"):
-        assert leaked not in response.text
+    for hidden in ("HOLD-REASON", str(tmp_path), "events-1"):
+        assert hidden not in response.text
     assert len(_files(data)) == (0 if status == 200 else 2)
 
 
@@ -283,10 +284,10 @@ def test_the_cli_verify_takes_the_closeout_key(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
 
 
-# ------------------------------------------------------------------ the record is never the only witness (review H1, C1, C2)
+# ------------------------------------------------------------------ the record against the file, holds, key change
 
 
-def _resign(path, n, change):
+def _sign_again(path, n, change):
     from field_core.signing import sign_manifest
 
     target = closeout_path_for(path, n)
@@ -298,17 +299,17 @@ def _resign(path, n, change):
 
 
 @pytest.mark.parametrize("purged", [False, True])
-def test_a_resigned_record_cannot_make_an_invented_hash_verify(tmp_path, purged):
+def test_a_record_with_another_hash_does_not_verify(tmp_path, purged):
     data, store, path, hashes = _ledger(tmp_path)
     _apply(store, data)
     store.write_closeouts(KEY_PRIV)
     if purged:
         _purge(store)
-    invented = list(hashes)
-    invented[1] = "ab" * 32
-    anchors = _anchors(tmp_path, invented, 2)
+    other_hashes = list(hashes)
+    other_hashes[1] = "ab" * 32
+    anchors = _anchors(tmp_path, other_hashes, 2)
     assert not verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB).ok
-    _resign(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
+    _sign_again(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
     result = verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB)
     assert not result.ok, result
     LedgerStore(path).write_closeouts(KEY_PRIV)             # never names a record it cannot check against the file
@@ -318,17 +319,17 @@ def test_a_resigned_record_cannot_make_an_invented_hash_verify(tmp_path, purged)
     assert not witness.verify_witness(LedgerStore(path).snapshot(), [event], "fly", closeout_public_key_pem=KEY_PUB).ok
 
 
-def test_a_resigned_record_named_again_by_a_second_event_is_refused(tmp_path):
-    # only the box itself can write such an event: POST /events refuses ledger.* (test below)
+def test_a_second_digest_for_one_record_is_refused(tmp_path):
+    # written through the store: POST /events refuses ledger.* (test below)
     import hashlib
 
     data, store, path, hashes = _ledger(tmp_path)
     _apply(store, data)
     _purge(store)
-    invented = list(hashes)
-    invented[1] = "ab" * 32
-    anchors = _anchors(tmp_path, invented, 2)
-    _resign(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
+    other_hashes = list(hashes)
+    other_hashes[1] = "ab" * 32
+    anchors = _anchors(tmp_path, other_hashes, 2)
+    _sign_again(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
     digest = hashlib.sha256(closeout_path_for(path, 1).read_bytes()).hexdigest()
     store.append("ledger.segment.closed_out", {"closeout_evidence": [{"n": 1, "sha256": digest}]})
     result = verify_anchors(LedgerStore(path), anchors, public_key_pem=KEY_PUB)
@@ -339,7 +340,7 @@ def test_a_record_that_disagrees_with_the_file_deletes_nothing(tmp_path):
     data, store, path, _ = _ledger(tmp_path)
     _apply(store, data)
     store.write_closeouts(KEY_PRIV)
-    _resign(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
+    _sign_again(path, 1, lambda r: r["hashes"].__setitem__(1, "ab" * 32))
     with pytest.raises(ArchiveRefused, match="disagrees"):
         _purge(store)
     assert len(_files(data)) == 2
@@ -398,13 +399,13 @@ def test_a_hold_placed_by_a_second_store_during_a_purge_keeps_the_remaining_file
     assert len(_files(data)) == 1
 
 
-# ------------------------------------------------------------------ second review: H2, H3, M
+# ------------------------------------------------------------------ the ledger's own event types, interrupted runs
 
 
 @pytest.mark.parametrize("event_type", ["ledger.segment.closed_out", "ledger.retention.applied", "ledger.retention.carried",
                                         "ledger.retention.purged", "ledger.segment.rotated", "ledger.legal_hold.released",
                                         "ledger.anything"])
-def test_no_http_caller_can_write_a_ledger_event(tmp_path, monkeypatch, event_type):
+def test_post_events_refuses_ledger_event_types(tmp_path, monkeypatch, event_type):
     data, store, _, _ = _ledger(tmp_path)
     for name in ("FIELD_SHARED_SECRET", "FIELD_OPERATOR_MODE"):
         monkeypatch.delenv(name, raising=False)
@@ -440,19 +441,28 @@ def test_a_run_stopped_while_archiving_the_evidence_segment_leaves_a_verifiable_
     assert fresh.verify().ok, fresh.verify().reason
     assert verify_anchors(fresh, anchors, public_key_pem=KEY_PUB).ok
     _apply(fresh, data)
-    _purge(fresh)
+    result = _purge(fresh)
+    # the segment whose run was stopped is not named by any event: kept and reported, never deleted on a guess
+    assert len(result["unproven_segments"]) == 1 and len(_files(data)) == 1, result
+    # ledgered with the outcome, and again on a later run that finds nothing else due
+    later = _purge(fresh)
+    assert later["purged_segments"] == [] and later["intent_event_hash"] is None, later
+    said = {e.hash: e.payload for e in fresh.events() if e.event_type == "ledger.retention.purged"}
+    for answer in (result, later):
+        assert said[answer["purged_event_hash"]]["unproven_segments"] == result["unproven_segments"], said
+    assert len(_files(data)) == 1
     again = LedgerStore(path)
     assert again.verify().ok and verify_anchors(again, anchors, public_key_pem=KEY_PUB).ok
 
 
-def test_a_garbage_signature_claiming_another_key_deletes_nothing(tmp_path):
+def test_a_record_signature_that_verifies_under_no_known_key_deletes_nothing(tmp_path):
     data, store, path, _ = _ledger(tmp_path)
     _apply(store, data)
     store.write_closeouts(KEY_PRIV)
     target = closeout_path_for(path, 1)
     record = json.loads(target.read_text(encoding="utf-8"))
     record.update(signature="AAAA", key_fingerprint="0" * 64)
-    # as the review did: written before it is ever named
+    # written before it is ever named
     other = tmp_path / "second"
     d2, s2, p2, _ = _ledger(other)
     _apply(s2, d2)
@@ -472,3 +482,30 @@ def test_an_unreadable_old_key_file_deletes_nothing(tmp_path, monkeypatch):
     pem.write_text(OTHER_PUB, encoding="ascii")
     monkeypatch.setenv("FIELD_LEDGER_ANCHOR_OLD_PUBLIC_KEYS", f"{pem}, ,")
     assert old_anchor_public_keys() == (OTHER_PUB,)
+
+
+def test_a_run_stopped_before_the_commit_names_no_segment_that_is_still_live(tmp_path, monkeypatch):
+    import sealed_ledger.store as store_module
+
+    data, store, path, _ = _ledger(tmp_path)
+    _apply(store, data)
+    _purge(store)
+    store.rotate(private_key_pem=KEY_PRIV, operator="ops", reason="one more closed segment")
+
+    class Stopped(BaseException):
+        pass
+
+    def crash(name):
+        if name == "archive.sidecar_written":
+            raise Stopped()
+
+    monkeypatch.setattr(store_module, "_crash_point", crash)
+    with pytest.raises(Stopped):
+        _apply(store, data)
+    monkeypatch.undo()
+    fresh = LedgerStore(path)
+    live = {e["n"] for e in fresh.snapshot().layout.journal.closed if not e.get("archived_to")}
+    assert live
+    carried = [e for e in fresh.events() if e.event_type == "ledger.retention.carried"]
+    assert carried and not live & {item["n"] for e in carried for item in e.payload["archive_evidence"]}
+    assert fresh.verify().ok

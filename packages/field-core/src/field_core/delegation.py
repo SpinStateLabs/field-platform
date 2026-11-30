@@ -95,3 +95,13 @@ class IntrospectionResult(BaseModel):
     #: token (None for an unknown token, and for a token with no ceiling).
     issued_at: datetime | None = None
     max_spend_usd: float | None = None
+    #: the thumbprint of the key the token was bound to at mint (``field_core.holder_proof.thumbprint``). Only this
+    #: answer carries it, never a token answer, and it is omitted for an unbound token.
+    holder: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_holder(self, handler):
+        data = handler(self)
+        if self.holder is None and isinstance(data, dict):
+            data.pop("holder", None)
+        return data

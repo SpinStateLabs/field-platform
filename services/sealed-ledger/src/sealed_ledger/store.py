@@ -129,11 +129,9 @@ CLOSEOUT_FORMAT = "field-ledger-closeout/1"
 #: forward, so archiving the segment that holds one does not lose it).
 CLOSEOUT_EVENT_TYPE = "ledger.segment.closed_out"
 #: Written into the open segment BEFORE a segment is committed to the archive once close-out records are in use, so
-#: that a run stopped right after the commit never leaves an archived (perhaps purged) segment without a live event.
+#: that a run stopped right after the commit never leaves an earlier (perhaps purged) segment without a live event.
 CARRY_EVENT_TYPE = "ledger.retention.carried"
 _EVIDENCE_EVENT_TYPES = (RETENTION_EVENT_TYPE, CARRY_EVENT_TYPE, CLOSEOUT_EVENT_TYPE)
-#: Only the ledger writes event types under this prefix: its verification trusts what they say.
-RESERVED_EVENT_PREFIX = "ledger."
 #: Pause between two deleted files, so that a legal hold waiting for the writer lock (it polls every 2 ms) gets it.
 PURGE_YIELD_S = 0.05
 #: `retention apply --days` ceiling (100 years). Above timedelta's range `now - timedelta(days=N)` raises OverflowError.
@@ -2976,7 +2974,7 @@ class LedgerStore:
                 entry, seg_path, dst, sidecar, digest, side = plan
                 if exists_strict(self.hold_path):  # before writing anything for this segment
                     raise LegalHoldActive(f"legal hold in place: {self._hold_text()}")
-                self._carry_evidence_before_commit(entry["n"], digest, evidence, closeouts, operator)
+                self._carry_evidence_before_commit(evidence, closeouts, operator)
                 created = self._write_sidecar(sidecar, side)
                 _crash_point("archive.sidecar_written")
                 with self._writer():
@@ -3084,8 +3082,11 @@ class LedgerStore:
         """DELETE the archive files of segments closed more than ``older_than_days`` ago. The caller decides whether
         this estate may (``sealed_ledger.retention.purge_refusal``); this method does not know.
 
+        An archived segment no live retention event names (a run was stopped between its commit and its event) is NOT
+        deleted and is returned in ``unproven_segments``: its file stays until a person has looked.
+
         Refused with nothing deleted: a legal hold, a pending archive move, a live verify that breaks, no usable
-        anchor key, an archived segment no live retention event names, an archive file whose bytes differ from the
+        anchor key, an archive file whose bytes differ from the
         journaled sha-256, or a close-out record that does not agree with the file, is not the one the chain names, or
         whose signature verifies under neither this key nor one of ``old_public_keys``. Order: close-out records -> intent event ->
         delete (the hold is checked again under the writer lock before each file, with a pause between files so that a
@@ -3119,6 +3120,7 @@ class LedgerStore:
         with self._gate():
             snap = self._take_snapshot()
         due: list[tuple[dict[str, Any], Path]] = []
+        unproven: list[int] = []
         for entry in snap.layout.archived:
             n, where = entry["n"], Path(entry["archived_to"])
             try:
@@ -3130,7 +3132,8 @@ class LedgerStore:
             if closed_at >= cutoff or not exists_strict(where):
                 continue
             if evidenced.get(n) != entry["archived_sha256"]:
-                raise ArchiveRefused(f"segment {n}: no live {RETENTION_EVENT_TYPE} event names it; nothing purged")
+                unproven.append(n)
+                continue
             if _within(where.resolve(), self.path.parent.resolve()):
                 raise ArchiveRefused(f"segment {n}: its archive file is inside the live ledger dir; nothing purged")
             if _sha256_file(where) != entry["archived_sha256"]:
@@ -3140,7 +3143,13 @@ class LedgerStore:
                 raise ArchiveRefused(f"segment {n}: {problem}; nothing purged")
             due.append((entry, where))
         if not due:
-            return {"purged_segments": [], "intent_event_hash": None, "purged_event_hash": None}
+            kept = None
+            if unproven:    # a segment that stays for good is on the record even when nothing is deleted
+                kept = self.append(PURGED_EVENT_TYPE, {
+                    "older_than_days": older_than_days, "operator": operator, "purged_segments": [],
+                    "unproven_segments": unproven, "intent_event_hash": None}).hash
+            return {"purged_segments": [], "unproven_segments": unproven, "intent_event_hash": None,
+                    "purged_event_hash": kept}
         listed = [{"n": e["n"], "sha256": e["archived_sha256"], "start_index": e["start_index"],
                    "end_index": e["end_index"], "head_hash": e["head_hash"],
                    "closeout_sha256": _sha256_file(closeout_path_for(self.path, e["n"]))} for e, _ in due]
@@ -3160,13 +3169,15 @@ class LedgerStore:
                 purged.append(entry["n"])
         except Exception as exc:  # noqa: BLE001 - the outcome is ledgered either way, then it is raised
             failure = exc
-        outcome: dict[str, Any] = {"operator": operator, "purged_segments": purged, "intent_event_hash": intent.hash}
+        outcome: dict[str, Any] = {"operator": operator, "purged_segments": purged, "intent_event_hash": intent.hash,
+                                   "unproven_segments": unproven}
         if failure is not None:
             outcome["error"] = type(failure).__name__
         done = self.append(PURGED_EVENT_TYPE, outcome)
         if failure is not None:
             raise failure
-        return {"purged_segments": purged, "intent_event_hash": intent.hash, "purged_event_hash": done.hash}
+        return {"purged_segments": purged, "unproven_segments": unproven, "intent_event_hash": intent.hash,
+                "purged_event_hash": done.hash}
 
     def _retention_event(self, older_than_days: float, adir: Path, archived: list[int],
                          completed: list[int], operator: str, evidence: dict[int, str],
@@ -3183,17 +3194,17 @@ class LedgerStore:
             payload["error"] = error
         return self.append(RETENTION_EVENT_TYPE, payload)
 
-    def _carry_evidence_before_commit(self, n: int, digest: str, evidence: dict[int, str],
-                                      closeouts: set[tuple[int, str]], operator: str) -> None:
-        """Once close-out records are in use (a purge may have removed files), write everything known, this verified
-        segment included, into the open segment BEFORE committing the segment to the archive: a run stopped right after
-        the commit then leaves neither this segment nor an earlier purged one without a live event naming it."""
+    def _carry_evidence_before_commit(self, evidence: dict[int, str], closeouts: set[tuple[int, str]],
+                                      operator: str) -> None:
+        """Once close-out records are in use (a purge may have removed files), write what is already known into the
+        open segment BEFORE committing a segment to the archive: a run stopped right after the commit then leaves no
+        earlier purged segment without a live event naming it. The segment about to be committed is NOT named: its
+        file is still live, and the carried evidence names only segments whose archive commit has happened."""
         if not closeouts:
             return
-        known = {**evidence, n: digest}
         self.append(CARRY_EVENT_TYPE, {
             "operator": operator,
-            "archive_evidence": [{"n": k, "sha256": known[k]} for k in sorted(known)],
+            "archive_evidence": [{"n": k, "sha256": evidence[k]} for k in sorted(evidence)],
             "closeout_evidence": [{"n": k, "sha256": s} for k, s in sorted(closeouts)],
         })
 
