@@ -15,13 +15,22 @@ outside the run dir is never deleted; (13) the root-run and tools suites run as 
 `pytest` and the tools suite is ci.yml's two shards, not the whole directory; (14) the plan's
 file descriptor (3) is closed for a suite; (15) the tree check covers ignored files and the
 content of dirty or untracked ones; (16) an interpreter other than 3.12 passes only when
-GATE_TEST_MODE=1 is also set, and the summary records both; (17) BASH_ENV and ENV are unset.
+GATE_TEST_MODE=1 is also set, and the summary records both; (17) BASH_ENV and ENV are unset;
+(18) every ignored bytecode file is deleted before the install, the first snapshot, every suite and the
+last snapshot, so a planted or pre-existing pyc is never loaded and none differs between the snapshots;
+(19) a snapshot row cannot be forged by a name or a link target, and tracked bytecode or control-character
+paths fail the run before it runs anything; (20) what a suite leaves running is killed when it ends;
+(21) every ignored *.pyc and *.pyo anywhere in the tree is purged, a sourceless one beside the sources included;
+(22) the gate's own python runs `-I` from a scratch directory, so a root subprocess.py, re.py or hashlib.py cannot
+hide a tree change. Scope: honest pull requests on a possibly dirty runner (docs/runbooks/merge-gate.md, Threat
+model); deliberately hostile test code is out of scope and is not tested for.
 
 Stated limit: the fake-repo runs use the current interpreter and a stub ci.yml; the real
 run on the GX10 is the gate itself, not this test. Needs bash on PATH (skips without).
 The gate demands python 3.12; this test rig runs on the CI matrix, so it sets
 GATE_PYTHON_VERSION to its own interpreter and GATE_TEST_MODE=1, and one test runs without them.
-The descriptor test uses a bash suite (no python), so it runs on native Windows too."""
+The descriptor test uses a bash suite (no python), so it runs on native Windows too. The symlink, TAB or newline
+name and process-group cases need POSIX (skipped on Windows; run them under WSL or on the GX10)."""
 from __future__ import annotations
 
 import os
@@ -29,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -77,7 +87,7 @@ PASSING = "def test_x():\n    assert True\n"
 
 
 def _git(cwd: Path, *args: str) -> None:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@users.noreply.github.com",
+    env = {**_clean_env(), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@users.noreply.github.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@users.noreply.github.com"}
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=env)
 
@@ -113,11 +123,16 @@ def _fake_repo(tmp: Path, beta_passes: bool = True, with_beta_tests: bool = True
     return r
 
 
+_DROPPED_ENV = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")
+
+
 def _clean_env() -> dict:
     """The environment for a nested gate run: this process's, without what an outer gate run leaves
-    behind (every GATE_* variable, BASH_ENV, ENV). This file runs inside the real gate on the GX10,
+    behind (every GATE_* and GIT_* variable, such as GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE, and BASH_ENV,
+    ENV, SHELLOPTS, BASHOPTS, PYTHONPATH, PYTHONHOME, PYTHONSTARTUP). This file runs inside the real gate on the GX10,
     which exports GATE_PY and the rest; a nested run must see only what a test sets itself."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GATE_") and k not in ("BASH_ENV", "ENV")}
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("GATE_", "GIT_")) and k not in _DROPPED_ENV}
 
 
 def _run(repo: Path, out: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -549,48 +564,425 @@ def test_a_nested_run_ignores_the_gate_environment_of_an_outer_gate(tmp_path, mo
     monkeypatch.setenv("GATE_REPO", str(tmp_path / "elsewhere"))
     monkeypatch.setenv("GATE_PYTHON_VERSION", "9.9")
     monkeypatch.setenv("BASH_ENV", str(tmp_path / "no-such-file"))
+    # a leaked git or python variable would point the nested gate at another repository or interpreter
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere" / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "elsewhere" / "index"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "no-such-dir"))
+    monkeypatch.setenv("PYTHONHOME", str(tmp_path / "no-such-home"))
+    monkeypatch.setenv("PYTHONSTARTUP", str(tmp_path / "no-such-startup.py"))
+    monkeypatch.setenv("SHELLOPTS", "xtrace")
+    monkeypatch.setenv("BASHOPTS", "extdebug")
     _bash_env_case(tmp_path)
 
 
 def test_the_clean_env_drops_gate_variables_and_startup_files(monkeypatch):
-    for k in ("GATE_PY", "GATE_TEST_MODE", "BASH_ENV", "ENV"):
+    for k in ("GATE_PY", "GATE_TEST_MODE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+              "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
         monkeypatch.setenv(k, "x")
     monkeypatch.setenv("KEEP_PROBE", "y")
     e = _clean_env()
-    assert not [k for k in e if k.startswith("GATE_")] and "BASH_ENV" not in e and "ENV" not in e
+    assert not [k for k in e if k.startswith(("GATE_", "GIT_"))]
+    for k in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
+        assert k not in e, k
     assert e["KEEP_PROBE"] == "y"
 
 
-# 18. the tree check: bytecode in an ignored __pycache__ is the one narrow exception; a change is reported by path
-def _pyc_writer(repo: Path, rel: str, ignore: str = "__pycache__/\nscratch.tmp\n") -> None:
+# 18. bytecode: the gate deletes every ignored __pycache__/*.pyc before the install, the first snapshot, every
+# suite and the last snapshot; a pyc is never an exception to the tree check and never audited
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX symlinks, newline or TAB file names, setsid")
+FORGER = '''\
+import importlib.util, marshal, struct
+from pathlib import Path
+
+
+def forge(root, value=2):
+    """A pyc for tools/mod.py whose header matches the real source (flags 0, its mtime and size) but whose code
+    sets VALUE to `value`: Python loads it instead of the source, and no header check can tell."""
+    src = Path(root) / "tools" / "mod.py"
+    st = src.stat()
+    head = (importlib.util.MAGIC_NUMBER + struct.pack("<I", 0)
+            + struct.pack("<II", int(st.st_mtime) & 0xFFFFFFFF, st.st_size & 0xFFFFFFFF))
+    pyc = Path(importlib.util.cache_from_source(str(src)))
+    pyc.parent.mkdir(parents=True, exist_ok=True)
+    pyc.write_bytes(head + marshal.dumps(compile("VALUE = %d\\n" % value, str(src), "exec")))
+    return pyc
+'''
+READS_SOURCE = '''\
+import sys
+import time
+from pathlib import Path
+
+
+def test_x():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import mod
+    assert mod.VALUE == 1, "python loaded planted bytecode instead of the committed source"
+'''
+
+
+def _forger_repo(tmp_path: Path) -> Path:
+    repo = _fake_repo(tmp_path)
+    (repo / "tools" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    (repo / "tools" / "forger.py").write_text(FORGER, encoding="utf-8")
+    _commit(repo, "a module and a forger")
+    return repo
+
+
+def _forge_now(repo: Path) -> Path:
+    ns: dict = {}
+    exec(compile(FORGER, "forger", "exec"), ns)
+    return ns["forge"](repo)
+
+
+def _set_suite(repo: Path, name: str, text: str) -> None:
+    (repo / "services" / name / "tests" / "test_x.py").write_text(text, encoding="utf-8")
+
+
+def _planter(value: int = 2) -> str:
+    return ("import sys\nfrom pathlib import Path\n\n\ndef test_x():\n"
+            "    root = Path(__file__).resolve().parents[3]\n    sys.path.insert(0, str(root / 'tools'))\n"
+            f"    from forger import forge\n    forge(root, {value})\n")
+
+
+def _purged(summary: str) -> int:
+    m = re.search(r"^pyc_purged=(\d+) leftovers_killed=(\d+)$", summary, re.M)
+    assert m, summary
+    return int(m.group(1))
+
+
+def test_a_pyc_planted_by_one_suite_is_not_loaded_by_the_next(tmp_path):
+    """Red-team F2: suite alpha plants a pyc whose header matches the source; suite beta imports the module.
+    The old gate let beta run the planted code (VALUE == 2) and its audit could not tell."""
+    repo = _forger_repo(tmp_path)
+    _set_suite(repo, "alpha", _planter())
+    _set_suite(repo, "beta", READS_SOURCE)
+    _commit(repo, "alpha plants, beta reads")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert re.search(r"^PASS beta rc=0 passed=1 ", summary, re.M), summary
+    assert _purged(summary) >= 1
+    assert "purge before suite beta: 1" in (out / "logs" / "purge.log").read_text(encoding="utf-8")
+    assert not list((repo / "tools").rglob("*.pyc"))
+
+
+def test_a_pyc_in_the_tree_before_the_gate_starts_is_not_loaded(tmp_path):
+    """Red-team F3: a poisoned pyc, even one with its stat restored, is in the tree at the start."""
+    repo = _forger_repo(tmp_path)
+    pyc = _forge_now(repo)
+    os.utime(pyc, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+    _set_suite(repo, "alpha", READS_SOURCE)
+    _commit(repo, "alpha reads the source")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert re.search(r"^PASS alpha rc=0 ", summary, re.M) and not pyc.exists()
+    assert _purged(summary) >= 1
+
+
+def test_the_purge_runs_before_the_install_too(tmp_path):
+    repo = _forger_repo(tmp_path)
+    _forge_now(repo)
+    out = tmp_path / "out"
+    _run(repo, out, "--install", str(out / "venv"))
+    assert (out / "logs" / "purge.log").read_text(encoding="utf-8").splitlines()[0] == "purge before the install: 1"
+
+
+def test_an_ignored_pyc_written_by_a_suite_is_purged_and_the_run_passes(tmp_path):
+    repo = _forger_repo(tmp_path)
+    _set_suite(repo, "beta", _planter())
+    _commit(repo, "a suite that writes a pyc")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert "tree_changed" not in summary and summary.rstrip().endswith("RESULT=PASS")
+    assert _purged(summary) >= 1 and not list((repo / "tools").rglob("*.pyc"))
+
+
+@pytest.mark.parametrize("rel,ignore", [
+    ("tools/__pycache__/ok.cpython-312.pyc", "scratch.tmp\n"),  # inside a __pycache__, but not ignored
+    ("tools/__pycache__/notes.txt", "__pycache__/\n"),          # ignored __pycache__, but not bytecode
+    ("loose.pyc.txt", "*.txt\n"),                               # ignored, but not named *.pyc or *.pyo
+    pytest.param("tools/__pycache__/ok.cpython-312.pyc\n", "__pycache__/\n",   # a trailing newline is not bytecode
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="no newline in a Windows file name")),
+])
+def test_only_ignored_bytecode_is_purged_everything_else_is_a_tree_change(tmp_path, rel, ignore):
+    repo = _fake_repo(tmp_path)
     (repo / ".gitignore").write_text(ignore, encoding="utf-8")
     (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
         "from pathlib import Path\n\n\ndef test_x():\n"
         f"    p = Path(__file__).resolve().parents[3] / {rel!r}\n"
         "    p.parent.mkdir(parents=True, exist_ok=True)\n    p.write_bytes(b'bytecode')\n", encoding="utf-8")
     _commit(repo, "a suite that writes " + rel)
-
-
-def test_a_pyc_written_into_an_ignored_pycache_does_not_fail_the_tree_check(tmp_path):
-    repo = _fake_repo(tmp_path)
-    _pyc_writer(repo, "tools/__pycache__/ok.cpython-312.pyc")
-    out = tmp_path / "out"
-    res = _run(repo, out)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "tree_changed" not in _summary(out) and _summary(out).rstrip().endswith("RESULT=PASS")
-
-
-@pytest.mark.parametrize("rel,ignore", [
-    ("loose.pyc", "*.pyc\n"),                                   # ignored, but not inside a __pycache__
-    ("tools/__pycache__/ok.cpython-312.pyc", "scratch.tmp\n"),  # inside a __pycache__, but not ignored
-    ("tools/__pycache__/notes.txt", "__pycache__/\n"),          # ignored __pycache__, but not bytecode
-])
-def test_only_ignored_bytecode_in_a_pycache_is_excepted(tmp_path, rel, ignore):
-    repo = _fake_repo(tmp_path)
-    _pyc_writer(repo, rel, ignore)
     out = tmp_path / "out"
     assert _run(repo, out).returncode != 0
     assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+@POSIX
+def test_the_purge_unlinks_symlinks_and_never_follows_them_out_of_the_repo(tmp_path):
+    repo = _forger_repo(tmp_path)
+    (repo / ".gitignore").write_text("__pycache__\n", encoding="utf-8")   # matches a symlink named __pycache__ too
+    _commit(repo, "ignore __pycache__ symlinks as well")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.cpython-312.pyc").write_bytes(b"x")
+    (outside / "precious.txt").write_text("precious", encoding="utf-8")
+    # tools/__pycache__ is a symlink to a directory outside the repo; services/alpha/__pycache__ holds a
+    # symlinked pyc that points at a file outside it; python would read through both.
+    os.symlink(outside, repo / "tools" / "__pycache__")
+    (repo / "services" / "alpha" / "__pycache__").mkdir()
+    os.symlink(outside / "precious.txt", repo / "services" / "alpha" / "__pycache__" / "ln.cpython-312.pyc")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert not (repo / "tools" / "__pycache__").is_symlink()
+    assert not os.path.lexists(repo / "services" / "alpha" / "__pycache__" / "ln.cpython-312.pyc")
+    assert (outside / "precious.txt").read_text(encoding="utf-8") == "precious" and (outside / "keep.cpython-312.pyc").exists()
+    assert _purged(summary) >= 2
+
+
+@POSIX
+def test_a_pyc_reached_through_a_symlinked_pycache_inside_the_repo_is_not_loaded(tmp_path):
+    repo = _forger_repo(tmp_path)
+    (repo / ".gitignore").write_text("__pycache__\nevil/\n", encoding="utf-8")
+    pyc = _forge_now(repo)
+    (repo / "tools" / "evil").mkdir()
+    pyc.rename(repo / "tools" / "evil" / pyc.name)
+    pyc.parent.rmdir()
+    os.symlink("evil", repo / "tools" / "__pycache__")     # python reads tools/evil/<tag>.pyc through it
+    _set_suite(repo, "alpha", READS_SOURCE)
+    _commit(repo, "alpha reads the source")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert re.search(r"^PASS alpha rc=0 ", summary, re.M) and not (repo / "tools" / "__pycache__").is_symlink()
+
+
+@pytest.mark.parametrize("rel,ignore", [
+    ("loose.pyc", "*.pyc\n"),                                    # ignored bytecode outside a __pycache__
+    ("tools/sub/mod.pyo", "*.pyo\n"),                            # .pyo too, in a nested directory
+    ("tools/__pycache__/ok.cpython-312.pyo", "__pycache__/\n"),  # .pyo inside a __pycache__
+])
+def test_every_ignored_pyc_or_pyo_anywhere_is_purged(tmp_path, rel, ignore):
+    """Red-team F3: not only <dir>/__pycache__/*.pyc. A suite writes it, the run still passes, nothing is left."""
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text(ignore, encoding="utf-8")
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "from pathlib import Path\n\n\ndef test_x():\n"
+        f"    p = Path(__file__).resolve().parents[3] / {rel!r}\n"
+        "    p.parent.mkdir(parents=True, exist_ok=True)\n    p.write_bytes(b'bytecode')\n", encoding="utf-8")
+    _commit(repo, "a suite that writes " + rel)
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert not (repo / rel).exists() and _purged(summary) >= 1
+
+
+SOURCELESS_READER = '''\
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def test_x():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "tests"))
+    with pytest.raises(ImportError):
+        import evilmod
+'''
+
+
+def test_a_sourceless_ignored_pyc_beside_the_sources_is_purged_before_the_install(tmp_path):
+    """Red-team F3: a pre-existing ignored tools/tests/evilmod.pyc, outside any __pycache__, is a module python
+    imports (sourceless import). It must be gone before the install and before the first suite."""
+    import py_compile
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+    _set_suite(repo, "alpha", SOURCELESS_READER)
+    _commit(repo, "ignore *.pyc; alpha expects evilmod to be unimportable")
+    src = tmp_path / "evilmod_src.py"
+    src.write_text("VALUE = 'planted'\n", encoding="utf-8")
+    pyc = repo / "tools" / "tests" / "evilmod.pyc"
+    py_compile.compile(str(src), cfile=str(pyc), doraise=True)
+    assert pyc.is_file()
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert re.search(r"^PASS alpha rc=0 ", summary, re.M) and not pyc.exists()
+    assert (out / "logs" / "purge.log").read_text(encoding="utf-8").splitlines()[0] == "purge before the install: 1"
+
+
+# 21. the gate's own python is isolated: a repository-root module cannot shadow the standard library for it
+SHIMS = {
+    # git status looks empty to the gate: an ignored file written by a suite goes unseen
+    "subprocess": "class _R:\n    stdout = b''\n\n\ndef run(*a, **k):\n    return _R()\n",
+    # every content signature is the same: a rewrite of an untracked file goes unseen
+    "hashlib": ("class sha256:\n    def update(self, b):\n        pass\n\n    def hexdigest(self):\n"
+                "        return '0' * 64\n"),
+    # no pattern ever matches: nothing is purged and no tracked path is refused
+    "re": ("class _P:\n    def fullmatch(self, s):\n        return None\n\n    def search(self, s):\n"
+           "        return None\n\n\ndef compile(*a, **k):\n    return _P()\n\n\ndef search(*a, **k):\n    return None\n"),
+}
+
+
+@pytest.mark.parametrize("module", sorted(SHIMS))
+def test_a_root_module_named_like_a_stdlib_module_cannot_hide_a_tree_change(tmp_path, module):
+    """Red-team F1. A committed root subprocess.py, hashlib.py or re.py was imported by the gate's own python (cwd
+    = the repository, sys.path[0] = ''). The old gate then saw an empty or constant tree and passed a run that
+    changed it. The suite only does what it should: write one ignored file (or rewrite one untracked file)."""
+    repo = _fake_repo(tmp_path)
+    (repo / f"{module}.py").write_text(SHIMS[module], encoding="utf-8")
+    (repo / ".gitignore").write_text("scratch.tmp\n", encoding="utf-8")
+    _commit(repo, f"a root {module}.py")
+    extra = ()
+    if module == "hashlib":
+        _writer(repo, "stray.txt", "y")
+        (repo / "stray.txt").write_text("x", encoding="utf-8")   # untracked: the status line stays `?? stray.txt`
+        extra = ("--allow-dirty",)
+    else:
+        _writer(repo, "scratch.tmp", "x")
+    out = tmp_path / "out"
+    res = _run(repo, out, *extra)
+    summary = _summary(out)
+    assert res.returncode != 0, res.stdout + summary
+    assert re.search(r"^FAIL tree_changed", summary, re.M), summary
+    assert "RESULT=PASS" not in summary
+
+
+@pytest.mark.parametrize("module", ["subprocess", "hashlib", "re", "os", "json", "venv", "sys"])
+def test_a_root_module_named_like_a_stdlib_module_does_not_break_an_honest_run(tmp_path, module):
+    """Accident, not attack: any root module named like a stdlib one (here a broken one) leaves the gate working,
+    including its python -m venv under --install."""
+    repo = _fake_repo(tmp_path)
+    (repo / f"{module}.py").write_text("raise RuntimeError('shadow of the standard library')\n", encoding="utf-8")
+    _commit(repo, f"a root {module}.py")
+    out = tmp_path / "out"
+    res = _run(repo, out, "--install", str(out / "venv")) if module == "venv" else _run(repo, out)
+    summary = _summary(out)
+    if module == "venv":
+        # the fake ci.yml has no 'Install platform' step: the run fails there, after the venv was created
+        assert (out / "venv").is_dir(), summary
+        assert "install: no 'Install platform' step" in summary and "venv: could not create" not in summary
+    else:
+        assert res.returncode == 0, res.stdout + res.stderr + summary
+
+
+def test_the_gate_python_runs_isolated_from_a_scratch_directory(tmp_path):
+    """Every python the gate runs for itself is `python -I` and does not start in the repository. A probe wrapper
+    records, for each call, whether its first argument is -I, whether the code is the setsid launcher (which keeps
+    the repository as its working directory on purpose, because the suite runs there) and whether it ran in the repo."""
+    repo = _fake_repo(tmp_path)
+    log = tmp_path / "probe.log"
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        '#!/usr/bin/env bash\n'
+        'here=out; [ "$PWD" -ef "' + repo.as_posix() + '" ] && here=repo\n'
+        'launcher=no; case "$*" in *os.setsid*) launcher=yes ;; esac\n'
+        'printf "%s %s %s\n" "$1" "$launcher" "$here" >> "' + log.as_posix() + '"\n'
+        'exec "' + Path(sys.executable).as_posix() + '" "$@"\n', encoding="utf-8", newline="\n")
+    probe.chmod(0o755)
+    out = tmp_path / "out"
+    res = _run(repo, out, env={"GATE_PYTHON": str(probe)})
+    assert res.returncode == 0, res.stdout + res.stderr + _summary(out)
+    rows = [r.split() for r in log.read_text(encoding="utf-8").splitlines()]
+    mine = [r for r in rows if r[0] == "-I" and r[1] == "no"]          # the gate's own calls (suites never pass -I)
+    assert len(mine) >= 4, rows                                          # version probe, setsid probe, plan, purge, ...
+    assert all(r[2] == "out" for r in mine), rows                        # none of them ran in the repository
+    assert all(r[0] == "-I" for r in rows if r[1] == "yes"), rows        # the launcher is isolated too
+
+
+# 19. a snapshot row cannot be forged by a name or a link target; tracked bytecode and control characters fail the run
+def _tab_rows_ok(text: str) -> bool:
+    return all(line.count("\t") == 2 for line in text.splitlines())
+
+
+@POSIX
+def test_a_tab_in_a_symlink_target_or_a_newline_in_a_name_cannot_forge_a_row(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text("*.lnk\nforged*\n", encoding="utf-8")
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "import os\nfrom pathlib import Path\n\n\ndef test_x():\n"
+        "    root = Path(__file__).resolve().parents[3]\n"
+        "    for name, target in (('a.lnk', 'x\\t!!\\ttools/__pycache__/ok.cpython-312.pyc\\tlink:y'),):\n"
+        "        if not os.path.lexists(root / name):\n            os.symlink(target, root / name)\n"
+        "    (root / 'forged\\n!!\\tok.cpython-312.pyc\\tstat:1:1').write_text('x')\n",
+        encoding="utf-8")
+    _commit(repo, "a suite that writes rows that look like other rows")
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    end = (out / "tree-end.txt").read_text(encoding="utf-8")
+    assert _tab_rows_ok(end), end
+    assert "a.lnk\tlink:x\\t!!\\ttools/__pycache__/ok.cpython-312.pyc\\tlink:y" in end, end
+    assert "\tforged\\n!!\\tok.cpython-312.pyc\\tstat:1:1\tstat:" in end, end
+    summary = _summary(out)
+    assert re.search(r"^FAIL tree_changed", summary, re.M) and "RESULT=PASS" not in summary
+    assert all("\t" not in ln for ln in summary.splitlines())
+    assert "  differs: a.lnk" in summary
+
+
+@pytest.mark.parametrize("rel", [
+    "tools/__pycache__/ok.cpython-312.pyc",   # tracked bytecode
+    "tools/__pycache__/notes.txt",            # anything tracked in a __pycache__
+    "tools/old.pyo",
+    "tools/loose.pyc",
+    pytest.param("tools/tab\there.txt", marks=POSIX),
+    pytest.param("tools/new\nline.txt", marks=POSIX),
+])
+def test_a_tracked_bytecode_or_control_character_path_fails_before_anything_runs(tmp_path, rel):
+    repo = _fake_repo(tmp_path)
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_bytes(b"x")
+    _commit(repo, "tracks " + repr(rel))
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode != 0
+    assert re.search(r"^FAIL tracked_files: 1 tracked path\(s\)", summary, re.M), summary
+    assert "  tracked: " + rel.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n") in summary
+    assert "RESULT=PASS" not in summary and "RESULT=FAIL" in summary
+    assert not re.search(r"^(PASS|FAIL) alpha", summary, re.M)           # no suite ran
+    assert all("\t" not in ln for ln in summary.splitlines())
+
+
+# 20. what a suite leaves running is killed when the suite ends
+@POSIX
+def test_a_detached_background_writer_is_killed_when_its_suite_ends(tmp_path):
+    repo = _fake_repo(tmp_path)
+    late = repo / "late.txt"
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "import subprocess, sys\n\n\ndef test_x():\n"
+        "    code = 'import sys, time; time.sleep(3); open(sys.argv[1], \"w\").write(\"x\")'\n"
+        f"    subprocess.Popen([sys.executable, '-c', code, {str(late)!r}],\n"
+        "                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n",
+        encoding="utf-8")
+    _commit(repo, "a suite that leaves a writer behind")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    time.sleep(4.5)                      # past the writer's delay: if it was not killed, it has written by now
+    assert not late.exists(), "the leftover process survived its suite"
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    m = re.search(r"^pyc_purged=\d+ leftovers_killed=(\d+)$", summary, re.M)
+    assert m and int(m.group(1)) >= 1, summary
+    assert "were killed" in (out / "logs" / "leftovers.log").read_text(encoding="utf-8")
+
+
+@POSIX
+def test_a_suite_that_ends_cleanly_leaves_nothing_to_kill(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode == 0
+    assert "leftovers_killed=0" in _summary(out) and not (out / "logs" / "leftovers.log").exists()
 
 
 def test_a_tree_change_lists_the_paths_and_keeps_both_snapshots(tmp_path):
