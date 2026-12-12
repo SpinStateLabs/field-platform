@@ -78,14 +78,7 @@ all fail it. The commit and the working tree are checked at the start and again 
 files (`git status --porcelain --ignored`; the `--out` directory and the venv are left out) and the content of
 dirty and untracked files (sha256), so `--allow-dirty` cannot hide a rewrite; for an ignored file it compares
 size and modification time, not content. The tree snapshot is taken after the install and before the first suite
-(an editable install writes ignored `*.egg-info` into the tree). One narrow exception: an ignored
-`<dir>/__pycache__/<mod>.<tag>.pyc` (only a path git reports as ignored, `!!`, at any depth) is not compared, because a
-test that starts `python -I` or `-E` writes bytecode whatever `PYTHONDONTWRITEBYTECODE` says. Python would load such
-a file, so each one that is new or changed during the run is audited: it must be a regular file (not a symlink, not
-in a symlinked `__pycache__`), its source `<dir>/<mod>.py` must exist, and its PEP 552 header must be timestamp-based
-(flags 0) with the source's mtime and size. A hash-based (unchecked or checked) pyc, a stale or crafted timestamp, a
-pyc with no source, or a symlink fails the run as `tree_changed` and names the path (also in `tree-bytecode.txt`).
-Not detected: a crafted pyc whose header matches its source. When the tree differs, `summary.txt` lists the
+(an editable install writes ignored `*.egg-info` into the tree). When the tree differs, `summary.txt` lists the
 differing paths, at most the first 50 (the rest are counted), and `tree-diff.txt` lists all of them. Output
 contents: `summary.txt` and `tree-diff.txt` hold paths only; `tree-start.txt` and `tree-end.txt` hold the sha256 of
 each dirty or untracked file and the size and mtime of each ignored file; no file content is stored. Do not share
@@ -93,6 +86,33 @@ the out directory. A stale `summary.txt` is removed
 at the start, and any exit before the run finishes leaves `RESULT=FAIL`. Record `HEAD` and `RESULT` from the
 summary in the pull request before merging. A merge of a different commit than the `HEAD` recorded is not covered
 by the run.
+
+### Bytecode, names and leftover processes
+
+- **Bytecode is purged, not audited.** A test that starts `python -I` or `-E` writes `__pycache__/*.pyc` whatever
+  `PYTHONDONTWRITEBYTECODE` says, and python loads a pyc whose header matches its source without reading the
+  source. So the gate deletes every ignored `<dir>/__pycache__/<name>.pyc` (regular files and symlinks alike,
+  never followed; an ignored symlink named `__pycache__` is unlinked too; nothing outside the repository, and
+  nothing below a symlinked directory, is touched) before the install, before the first snapshot, before every
+  suite and before the last snapshot. A pyc that was in the tree before the run, or that an earlier suite wrote,
+  is therefore never loaded by a later suite, and none is left to differ between the two snapshots. The counts
+  are in `logs/purge.log` and in the summary line `pyc_purged=`. The purge is the only thing the gate does to the
+  tree; every other ignored file is compared as before. Ignored bytecode outside a `__pycache__` (a sourceless
+  `<dir>/<mod>.pyc` that python imports) is not purged: run the gate in a fresh clone, as above.
+- **Tracked bytecode fails the run before anything runs.** If `git ls-files` lists a `.pyc` or `.pyo`, a path
+  with a `__pycache__` component, or a path holding a control character, the summary says
+  `FAIL tracked_files:` with the paths (escaped) and no suite is run.
+- **A name cannot forge a row.** In `tree-start.txt` and `tree-end.txt` a path or a symlink target is escaped
+  (backslash, TAB, newline, CR and other control characters become `\`, `\t`, `\n`, `\r`, `\xNN`), so a file
+  name or link target holding TAB or newline cannot add a row or a field. Paths in `summary.txt` and
+  `tree-diff.txt` are escaped the same way.
+- **Leftover processes are killed.** The install and each suite start as the leader of their own process group;
+  when it ends, anything still running in that group is killed (`logs/leftovers.log`, and `leftovers_killed=` in
+  the summary). The gate kills only the group it started, found by the pid of the child it launched, never by
+  name. A process that starts its own session escapes it, and nothing the gate does can stop a write after the
+  run has ended. **Before merging, the merge step re-checks that `git status --porcelain --ignored` is clean
+  (no file the run left) and that `HEAD` is still the recorded commit.** On native Windows python has no
+  `setsid`, so no process group is made and nothing is killed; the GX10 is Linux.
 
 `--install VENV_DIR` deletes `VENV_DIR` first only when it lies inside the run dir (`--out`); a path that exists
 elsewhere is refused, never removed.
@@ -107,4 +127,9 @@ elsewhere is refused, never removed.
   fails; update `scripts/ci/gx10_gate.sh` and `tools/tests/test_gx10_gate.py` with the rename.
 - A suite that `ci.yml` names but whose directory is absent at the commit is listed `SKIP`, not `FAIL`
   (follow-up: decide whether that should fail).
+- **A suite can falsify its own outcome.** A `conftest.py` hook, a plugin or the test itself can make pytest
+  report `passed` for a test that did not hold; tree equality, the purge and the process kill cannot catch that.
+  The defence is review of the test and `conftest` changes in the pull request diff, before the gate result is
+  trusted. The gate proves that the committed suites, run in a tree the gate did not change, report success; it
+  does not prove that the suites test what they claim.
 - This document records no host, user or estate value on purpose (the repository is public).
