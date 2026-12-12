@@ -47,7 +47,7 @@ def test_the_file_is_versioned_named_test_only_and_covers_every_rule():
     ids = [v["id"] for v in VECTORS]
     assert len(ids) == len(set(ids))
     assert set(DOC["rules"]) == {v["rule"] for v in VECTORS} == {"R1", "R2", "R3", "R4", "R5", "U", "T"}
-    assert DOC["version"] == 4 and {"2", "3", "4"} <= set(DOC["changes"])            # ADR-0180 P5: a format change bumps the version
+    assert DOC["version"] == 5 and {"2", "3", "4", "5"} <= set(DOC["changes"])            # ADR-0180 P5: a format change bumps the version
     assert DOC["limits"] == {"max_response_bytes": fc.MAX_RESPONSE_BYTES, "max_ledger_bytes": fc.MAX_LEDGER_BYTES,
                              "max_events": fc.MAX_EVENTS, "max_structure": fc.MAX_STRUCTURE, "max_count": fc.MAX_COUNT}
 

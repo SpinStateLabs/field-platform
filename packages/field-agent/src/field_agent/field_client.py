@@ -24,16 +24,27 @@ rules every non-SDK client must implement
 Paths assume the estate's path-routed proxy (/sentinel, /governor, /killswitch), as on
 the GB10 and Fly estates; override with ``prefixes`` if an estate differs.
 
-Whole-call deadline (C-W7-09 fix round, red-team F6): every call, not only ``estate_usage``, ends by ``deadline`` seconds
+Whole-call deadline (C-W7-09 fix rounds, red-team F6): every call, not only ``estate_usage``, ends by ``deadline`` seconds
 (default: the ``timeout``), however the reply arrives; ``timeout`` alone is a per-socket wait and a server that sends a
 byte at a time never trips it. A call past its deadline is the same failure as an unreachable estate (BLOCK, killed,
-Unmetered, FieldClientError). The call runs in a daemon thread that is abandoned at the deadline; the default opener hands
-every socket its connections create to the call (a TLS socket is registered before its handshake runs), so the deadline
-shuts the connection and closes its descriptor even before any header has been read or while a TLS handshake is stalled
-(second and third fix rounds, F6b; on Windows a `shutdown` alone does not wake a silent peer's wait, so the descriptor is
-closed as well, and that holds with and without TLS). An injected opener is called as given: only a reply it has already returned can be aborted, so a
-custom opener that hangs before it returns leaves its thread to its own timeout (residual). A `deadline` or `timeout`
-above `threading.TIMEOUT_MAX` is refused at construction (F6a); both are also checked on every call, so one reassigned
+Unmetered, FieldClientError). The call runs in a daemon thread that is abandoned at the deadline. The abandoned thread is
+ended without closing anything it might still be using (round 4): the default opener hands every socket its connections
+create to the call (a TLS socket is registered before its handshake runs), the deadline SHUTS them down (``shutdown``
+only; the descriptor is never closed or detached from another thread, because an ``ssl.SSLObject`` keeps the descriptor
+number and a number closed and reused by an unrelated connection would be read and written by the abandoned thread), and
+each of those sockets waits in ticks of 0.1 s (``_POLL``) that look at the call's abort flag, repeated until ``timeout``
+has passed, so the thread ends by itself within about one tick of the deadline on every platform, including Windows where
+``shutdown`` does not wake a silent peer's wait. The thread then closes its own socket as its call unwinds. What the
+deadline cannot interrupt, and so what can outlive it: (1) a DNS lookup or a TCP connect that has not finished (one
+blocking call: it ends at its own ``timeout``, once per address tried; on Windows ``localhost`` is tried as ``::1`` first
+and then as ``127.0.0.1``, so a stalled ``::1`` connect can use up to ``timeout`` before the IPv4 try starts); (2) a send
+blocked on a full buffer (up to ``timeout``; a request is a few hundred bytes); (3) a custom opener that hangs before it
+returns (below). In each case the CALL still fails closed at the deadline; only the abandoned daemon thread lives on, and
+only until its own ``timeout``. An injected opener is called as given: only a reply it has already returned can be
+aborted, so a custom opener that hangs before it returns leaves its thread to its own timeout (residual). ``deadline`` and
+``timeout`` are read once per call into locals, validated, and only the locals used (a property that answers differently
+on each read cannot make the checked value differ from the used one). A ``deadline`` or ``timeout`` above
+``threading.TIMEOUT_MAX`` is refused at construction (F6a); both are also checked on every call, so one reassigned
 afterwards to None, NaN, zero, a negative, a bool or a too-long value is an unreachable estate, never an unbounded wait.
 
 Hardening: redirects are never followed (a 3xx is a failure); any transport or parse
@@ -63,12 +74,19 @@ import http.client
 import ipaddress
 import json
 import re
+import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+try:                                  # a Python built without TLS has no https to guard
+    import ssl
+except ImportError:  # pragma: no cover
+    ssl = None
 
 __all__ = [
     "DECISIONS",
@@ -110,6 +128,9 @@ _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
 # A response that says it is one page of more, or that the ledger holds more events than it returned.
 _NEXT_PAGE_HEADERS = {"x-next-cursor", "next-cursor", "x-next-page", "x-continuation-token", "x-cursor"}
 _ASCII_DIGITS = re.compile(r"[0-9]{1,15}")
+#: Ledger hash and governor event id (F4a): explicit ASCII classes (not ``\w``), at most _ID_MAX characters.
+_ID_MAX = 128
+_ID = re.compile(r"[A-Za-z0-9._:-]{1,%d}" % _ID_MAX)
 
 
 # -- an opener that never follows redirects (source: cost_optimizer/safe_http.py) --
@@ -281,10 +302,13 @@ class FieldClient:
             same = False
         if not same:
             raise _Unreachable(service)
-        # `deadline` and `timeout` are public attributes and can be reassigned after construction: validate on every use, so a
-        # None, NaN, bool, zero, negative or over-long value is the same failure as an unreachable estate (a join(None) would
-        # wait for ever).
-        for wait in (self.deadline, self.timeout):
+        # `deadline` and `timeout` are public attributes and can be reassigned after construction (from another thread, or by a
+        # property that answers differently each time it is read): read each ONCE into a local, validate that local, and use
+        # only the locals below, so the value that was checked is the value that is used (no check-then-use gap). A None, NaN,
+        # bool, zero, negative or over-long value is the same failure as an unreachable estate (a join(None) would wait for
+        # ever).
+        deadline, timeout = self.deadline, self.timeout
+        for wait in (deadline, timeout):
             if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= threading.TIMEOUT_MAX:
                 raise _Unreachable(service)
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
@@ -297,7 +321,7 @@ class FieldClient:
 
         def work():
             try:
-                with opener(req, timeout=self.timeout) as resp:
+                with opener(req, timeout=timeout) as resp:
                     box["resp"] = resp
                     status, raw = status_of(resp), resp.read(max_bytes + 1)
                     box["out"] = (status, raw, _headers(resp))
@@ -315,7 +339,7 @@ class FieldClient:
         except RuntimeError:
             raise _Unreachable(service) from None
         try:
-            t.join(self.deadline)
+            t.join(deadline)
         except (OverflowError, ValueError, TypeError):  # a deadline the platform cannot wait for: fail closed (F6a)
             sink.abort()
             _abort(box.get("resp"))
@@ -403,8 +427,8 @@ class FieldClient:
         before any parse), a call that outlives the client's `deadline`, any event that is not a dict of the shape above, an agent_id or payload.model that is
         not an identifier, a count that is not an integer in 0..MAX_COUNT (a present `cache_read_tokens` included), a missing or
         out-of-range timestamp, an event of another type (the
-        server ignored the filter), a hash or payload.event_id that is not a non-empty string of printable characters without whitespace (a control, format, zero-width or other
-        space character refused), a repeated event (same hash
+        server ignored the filter), a hash or payload.event_id that is not 1 to 128 characters of ``A-Z a-z 0-9 . _ : -`` (an allow-list: a control, format,
+        zero-width, space, combining, filler or look-alike character, or an id over 128 characters, is refused, never cut), a repeated event (same hash
         or same event_id, compared exactly), a reply over MAX_LEDGER_BYTES, or more
         than MAX_EVENTS -> FieldClientError, and nothing is returned: partial data is never presented as the
         estate's usage. Only the shared secret travels (x-field-auth); the token id is never sent or named. The
@@ -495,12 +519,14 @@ def _count(d: dict, key: str, where: str, required: bool = True) -> int | None:
 
 
 def _clean_id(val) -> bool:
-    """A ledger hash or governor event id the duplicate check may rest on (F4a, round 3): a non-empty str of printable
-    characters and no whitespace. `str.isprintable()` is false for every control (Cc), format (Cf, e.g. a zero-width
-    space), line/paragraph separator (Zl, Zp), non-ASCII space (Zs) and unassigned, private-use or surrogate code point;
-    an ASCII space is printable to it, so whitespace is refused separately. Anything else could look like another id on
-    screen while comparing as different, or be dropped from a record while the duplicate check still counted it."""
-    return isinstance(val, str) and bool(val) and val.isprintable() and not any(c.isspace() for c in val)
+    """A ledger hash or governor event id the duplicate check may rest on (F4a, round 4): 1 to 128 characters, every one
+    of ``A-Z a-z 0-9 . _ : -``, compared exactly. An allow-list, not a list of bad characters: round 3 refused what
+    ``str.isprintable()`` calls unprintable, but a printable character can still be invisible or look like another
+    (combining marks Mn/Mc/Me, the Hangul fillers U+3164 U+115F U+1160 U+FFA0, U+2800 braille blank, a Cyrillic ``e``),
+    and the record kept only the first 128 characters while the duplicate check compared all of them. The real ids are
+    ``str(uuid.uuid4())`` (event_id: hex and ``-``) and a ledger hash (hex), both inside the set; a longer or wider
+    alphabet is refused until an ADR widens it. ``fullmatch`` on a ``str``: no trailing-newline gap."""
+    return isinstance(val, str) and _ID.fullmatch(val) is not None
 
 
 def _usage_record(ev, i: int) -> UsageRecord:
@@ -522,7 +548,7 @@ def _usage_record(ev, i: int) -> UsageRecord:
     # with leading/trailing whitespace could be compared as different from the same id and slip a replay through.
     for name, val in (("hash", ev.get("hash")), ("payload.event_id", p.get("event_id"))):
         if not _clean_id(val):
-            raise FieldClientError(f"{where}: {name} is not a non-empty string of printable characters without whitespace: estate usage not read")
+            raise FieldClientError(f"{where}: {name} is not 1 to {_ID_MAX} characters of A-Z a-z 0-9 . _ : -: estate usage not read")
     ts = None
     for k in _TS_KEYS:
         ts = _parse_ts(ev.get(k)) or _parse_ts(p.get(k))
@@ -537,10 +563,9 @@ def _usage_record(ev, i: int) -> UsageRecord:
     unsplit = _count(p, "cache_write_tokens", where, required=False)
     if unsplit is not None and cw5 is not None:
         raise FieldClientError(f"{where}: cache_write_tokens and the 5m/1h split cannot both be present: estate usage not read")
-    eid = p["event_id"]
     return UsageRecord(agent, model, ts, _count(p, "input_tokens", where), _count(p, "output_tokens", where),
                        _count(p, "cache_read_tokens", where, required=False), cw5, cw1, unsplit,
-                       eid[:128])
+                       p["event_id"])        # the id the duplicate check used, whole: _clean_id refused anything over 128
 
 
 def _headers(resp) -> list[tuple[str, str]]:
@@ -553,7 +578,7 @@ def _headers(resp) -> list[tuple[str, str]]:
 
 
 class _SocketSink:
-    """Every socket a call's connection creates, so the deadline can shut one that no response owns yet (F6b). After
+    """Every socket a call's connection creates, so the deadline can reach one that no response owns yet (F6b). After
     `abort()` a socket that arrives late (a connect that completes past the deadline) is shut on arrival."""
 
     def __init__(self):
@@ -561,69 +586,223 @@ class _SocketSink:
         self._socks: list = []
         self._aborted = False
 
+    @property
+    def aborted(self) -> bool:
+        return self._aborted
+
     def add(self, sock):
         with self._lock:
             if not self._aborted:
                 self._socks.append(sock)
                 return sock
+        # A late arrival is added by the thread that made it (the call's own thread, never the deadline's), so it is that
+        # thread's to close: shut, then close it here. No other thread has seen it, so no descriptor is closed under a reader.
         _shut(sock)
+        try:
+            sock.close()
+        except Exception:  # noqa: BLE001
+            pass
         raise OSError("call abandoned at its deadline")
 
     def abort(self) -> None:
         with self._lock:
-            self._aborted = True
+            self._aborted = True            # first: every socket of this call stops at its next poll tick (below)
             socks, self._socks = self._socks, []
         for s in socks:
             _shut(s)
 
 
+#: How long one wait on a call's socket lasts before it looks at the abort flag. The per-socket `timeout` is still the
+#: longest any one read may wait (see `_Abortable`); this only bounds how late a thread notices the deadline.
+_POLL = 0.1
+
+
 def _shut(sock) -> None:
-    """Shut the connection, then really close its descriptor, so a thread blocked in it wakes on every platform.
-    `shutdown` wakes a blocked wait on Linux but NOT on Windows (a silent peer keeps it for the whole socket timeout);
-    closing wakes it on Windows, but `socket.close()` is deferred while an `http.client` response holds a `makefile`
-    reader on the socket. So the descriptor is detached from the socket object and closed through a fresh one."""
+    """Shut the connection down (`shutdown(SHUT_RDWR)`) and nothing else. NEVER close or detach the descriptor: the thread
+    that owns the socket may still be inside it, and an `ssl.SSLObject` keeps the descriptor NUMBER, so a number closed here
+    and reused by an unrelated connection would be read and written by the abandoned thread (round 4, F6b: wrong-version,
+    unexpected-message and reset errors on healthy TLS calls elsewhere in the process). The owning thread closes its own
+    socket when its call unwinds. `shutdown` wakes a blocked read on Linux; on Windows it does not wake a silent peer's
+    wait, which is what the poll loop of `_Abortable` is for."""
+    stop = getattr(sock, "_abort_shutdown", None)
     try:
-        sock.shutdown(2)
-    except Exception:  # noqa: BLE001 - best effort; a socket already closed or detached is fine
+        if stop is not None:
+            stop()
+        else:                                # a socket this module did not create (a test double): plain shutdown, no close
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except Exception:  # noqa: BLE001 - best effort; a socket already closed is fine
         pass
+
+
+class _Abortable:
+    """Mixin for the sockets of one call. `_arm(sink, total)` turns the socket's single long wait (`total` = the client's
+    `timeout`) into short waits of `_POLL` seconds that are repeated until `total` has passed (a read that outlives `total`
+    still raises the TimeoutError it always did) or the call's deadline has fired (OSError). That makes a blocked read end
+    within about `_POLL` of the deadline on every platform without closing anything another thread might still use.
+    A send runs with the full `total` (a request is a few hundred bytes; a send blocked on a full buffer can outlive the
+    deadline by up to `total`, and only `shutdown` can wake it, on Linux)."""
+
+    _sink = None
+    _total = None
+    _life = None
+
+    def _arm(self, sink, total) -> None:
+        self._sink, self._total, self._life = sink, total, threading.Lock()
+        if total is not None:
+            self._tick()
+
+    def _tick(self) -> None:
+        try:
+            self.settimeout(min(_POLL, self._total))
+        except OSError:
+            pass                             # closed meanwhile
+
+    def _poll(self, fn, *a, **k):
+        total = self._total
+        if total is None:
+            return fn(*a, **k)
+        end = time.monotonic() + total
+        while True:
+            if self._sink.aborted:
+                raise OSError("call abandoned at its deadline")
+            try:
+                return fn(*a, **k)
+            except TimeoutError:             # one tick; socket.timeout is TimeoutError from 3.10
+                if time.monotonic() >= end:
+                    raise
+
+    def _full(self, fn, *a, **k):
+        total = self._total
+        if total is None:
+            return fn(*a, **k)
+        if self._sink.aborted:
+            raise OSError("call abandoned at its deadline")
+        self.settimeout(total)
+        try:
+            return fn(*a, **k)
+        finally:
+            self._tick()
+
+    def _abort_shutdown(self) -> None:
+        """Shutdown from another thread, never on a descriptor the owner has closed (the lock is the owner's close, below):
+        a number closed and reused between the check and the call would shut an unrelated connection."""
+        life = self._life
+        if life is None:
+            socket.socket.shutdown(self, socket.SHUT_RDWR)
+            return
+        with life:
+            if self.fileno() >= 0:
+                socket.socket.shutdown(self, socket.SHUT_RDWR)   # not SSLSocket.shutdown: that drops the TLS object
+
+    def _real_close(self, *a, **k):
+        life = self._life
+        if life is None:
+            return super()._real_close(*a, **k)
+        with life:
+            return super()._real_close(*a, **k)
+
+    def detach(self):
+        life = self._life
+        if life is None:
+            return super().detach()
+        with life:
+            return super().detach()
+
+
+class _PollSocket(_Abortable, socket.socket):
+    def recv(self, *a, **k):
+        return self._poll(super().recv, *a, **k)
+
+    def recv_into(self, *a, **k):
+        return self._poll(super().recv_into, *a, **k)
+
+    def send(self, *a, **k):
+        return self._full(super().send, *a, **k)
+
+    def sendall(self, *a, **k):
+        return self._full(super().sendall, *a, **k)
+
+
+if ssl is not None:
+    class _PollSSL(_Abortable, ssl.SSLSocket):
+        # `recv`, `recv_into` and `makefile` readers all end in `read`.
+        def read(self, *a, **k):
+            return self._poll(super().read, *a, **k)
+
+        def send(self, *a, **k):
+            return self._full(super().send, *a, **k)
+
+        def sendall(self, *a, **k):
+            return self._full(super().sendall, *a, **k)
+
+        def handshake(self) -> None:
+            self._poll(self.do_handshake)
+else:  # pragma: no cover - a Python built without TLS has no https to guard
+    _PollSSL = None
+
+
+def _pollable(sock, sink: _SocketSink):
+    """The connection's raw socket as an abortable one (same descriptor, same family and type), registered with the sink.
+    Called by the thread that made the socket, so closing it here on a refusal is safe."""
+    if type(sock) is not socket.socket:      # not the stock class (a test double): registered as it is
+        return sink.add(sock)
+    total = sock.gettimeout()
     try:
         fd = sock.detach()
-        if fd >= 0:
-            import socket as _socket
-            _socket.socket(fileno=fd).close()
-    except Exception:  # noqa: BLE001
-        pass
+        p = _PollSocket(fileno=fd)
+    except BaseException:
+        try:
+            sock.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    p._arm(sink, total if total and total > 0 else None)
     try:
-        sock.close()
-    except Exception:  # noqa: BLE001
-        pass
+        return sink.add(p)
+    except OSError:
+        p.close()
+        raise
 
 
 class _SinkContext:
     """An `ssl.SSLContext` stand-in for one connection: `wrap_socket` registers the TLS socket with the call's sink BEFORE
-    the handshake runs, then handshakes. Every other attribute is the real context's (verification is untouched)."""
+    the handshake runs, then handshakes in short polled waits. Every other attribute is the real context's (verification
+    is untouched)."""
 
     def __init__(self, ctx, sink: _SocketSink):
         self._ctx, self._sink = ctx, sink
+        if _PollSSL is not None:
+            ctx.sslsocket_class = _PollSSL    # documented: "can be overridden on an instance"
 
     def __getattr__(self, name):
         return getattr(self._ctx, name)
 
     def wrap_socket(self, sock, **kw):
         kw["do_handshake_on_connect"] = False
+        total = getattr(sock, "_total", None) or sock.gettimeout()
         tls = self._ctx.wrap_socket(sock, **kw)
         try:
+            if isinstance(tls, _Abortable):
+                tls._arm(self._sink, total if total and total > 0 else None)
             self._sink.add(tls)               # raises OSError if the call was already abandoned (and shuts `tls`)
-            tls.do_handshake()
+            if isinstance(tls, _Abortable):
+                tls.handshake()
+            else:
+                tls.do_handshake()
         except BaseException:
             _shut(tls)
+            try:
+                tls.close()                   # this is the owning thread: closing is safe here
+            except Exception:  # noqa: BLE001
+                pass
             raise
         return tls
 
 
 def _capturing(conn_class, sink: _SocketSink):
-    """A subclass of an http.client connection class that reports its raw TCP socket as soon as it is created, and the
-    TLS-wrapped socket once it replaces it. It changes nothing else: same context, same verification, same arguments."""
+    """A subclass of an http.client connection class that hands every socket it creates to the call's sink: the raw TCP
+    socket (as an abortable one) as soon as its connect has finished, and the TLS-wrapped socket as soon as it replaces
+    it. It changes nothing else: same context, same verification, same arguments."""
 
     class _Capturing(conn_class):
         def __init__(self, *a, **k):
@@ -632,10 +811,12 @@ def _capturing(conn_class, sink: _SocketSink):
                 # `ctx.wrap_socket` detaches the raw socket it is given, so a socket captured before the wrap can no
                 # longer reach a TLS handshake that is blocked in it (round 3, F6b-tls). The context handed to the stock
                 # connect() therefore wraps with the handshake deferred, reports the wrapped socket, and only then
-                # handshakes: the deadline can shut it mid-handshake. Same context, same verification, same arguments.
+                # handshakes: the deadline can reach it mid-handshake. Same context, same verification, same arguments.
                 self._context = _SinkContext(self._context, sink)
             create = self._create_connection
-            self._create_connection = lambda *ca, **ck: sink.add(create(*ca, **ck))
+            # A connect (and the DNS lookup before it) is a single blocking call that cannot be woken: it ends at its own
+            # `timeout`, per address tried, whatever the deadline.
+            self._create_connection = lambda *ca, **ck: _pollable(create(*ca, **ck), sink)
 
         def connect(self):
             super().connect()
@@ -669,11 +850,19 @@ def _capturing_opener(sink: _SocketSink):
 
 
 def _abort(resp) -> None:
-    """Best effort at the deadline: shut the socket of a reply that is still being read so its thread ends."""
+    """Best effort at the deadline: shut the socket of a reply that is still being read so its thread ends. A reply on one
+    of this module's sockets is NOT closed from here (its owning thread closes it when the read fails: see `_shut`); a
+    reply that is a test double is closed, as its own `close` is what ends a scripted read."""
+    sock = None
     try:
-        _shut(resp.fp.raw._sock)  # noqa: SLF001 - http.client's own socket; absent on a test double
+        sock = resp.fp.raw._sock  # noqa: SLF001 - http.client's own socket; absent on a test double
     except Exception:  # noqa: BLE001
         pass
+    if isinstance(sock, _Abortable):
+        _shut(sock)
+        return
+    if sock is not None:
+        _shut(sock)
     try:
         resp.close()
     except Exception:  # noqa: BLE001
