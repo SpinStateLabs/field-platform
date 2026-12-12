@@ -3,7 +3,11 @@
 Source: ``SpinStateLabs/cost-optimizer`` ``tests/test_estate.py`` ``EstateUsageTests`` and the helpers it uses from
 ``tests/_fakes.py`` (``FakeNet``, ``ledger_event``, ``ledger_route``), at ``origin/main`` e60e9cc3 (the client file is
 byte-identical to c67b650b, the commit ADR-0180 names). Changes from the source: the import path and patch target,
-the FF-P2 constant written out, the loopback names. Every assertion is the source's. Fakes only, no network.
+the FF-P2 constant written out, the loopback names. Every assertion is the source's except the three changed by
+the C-W7-09 fix round (red-team F4a, ADR-0180 P7a): ``ledger_event`` gives each event its own hash (the source gave
+every event the same one, which the duplicate rule now refuses), and an absent ``cache_read_tokens`` is read as not
+computable instead of refusing the read (its new tests are in ``test_field_client_estate_usage_hardening.py``).
+Fakes only, no network.
 """
 import email.message
 import io
@@ -76,7 +80,7 @@ def ledger_event(agent="mkt-writer", model="claude-sonnet-5-5", ts="2026-11-06T1
         payload["cache_write_1h_tokens"] = cw1
     if unsplit is not None:
         payload["cache_write_tokens"] = unsplit
-    return {"event_type": "usage.recorded", "agent_id": agent, "payload": payload, "hash": "h" * 8, "prev_hash": "p" * 8,
+    return {"event_type": "usage.recorded", "agent_id": agent, "payload": payload, "hash": f"h-{agent}-{ts}", "prev_hash": "p" * 8,
             "ts": ts, **extra}
 
 
@@ -134,15 +138,14 @@ class EstateUsageTests(unittest.TestCase):
             "model slash": [ledger_event(model="claude/opus")],
             "model dollar": [ledger_event(model="claude-opus-5-5$")],
             "duplicate event": [ledger_event(), ledger_event()],
-            "duplicate hash only": [{**ledger_event(), "payload": {k: v for k, v in ledger_event()["payload"].items() if k != "event_id"}},
-                                    {**ledger_event(agent="vid-animator"), "payload": {k: v for k, v in ledger_event()["payload"].items() if k != "event_id"}}],
+            "duplicate hash only": [{**ledger_event(hash="h-dup"), "payload": {k: v for k, v in ledger_event()["payload"].items() if k != "event_id"}},
+                                    {**ledger_event(agent="vid-animator", hash="h-dup"), "payload": {k: v for k, v in ledger_event()["payload"].items() if k != "event_id"}}],
             "no payload": [dict(ledger_event(), payload=None)],
             "no model": [ledger_event(model="")],
             "negative": [ledger_event(inp=-1)],
             "bool count": [ledger_event(out=True)],
             "float count": [ledger_event(cr=1.5)],
             "string count": [ledger_event(inp="1000")],
-            "missing cache_read": [{**ledger_event(), "payload": {k: v for k, v in ledger_event()["payload"].items() if k != "cache_read_tokens"}}],
             "no timestamp": [{k: v for k, v in ledger_event().items() if k != "ts"}],
             "bad timestamp": [ledger_event(ts="yesterday")],
             "half split": [ledger_event(cw5=10)],

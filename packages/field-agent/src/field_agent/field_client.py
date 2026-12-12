@@ -24,6 +24,12 @@ rules every non-SDK client must implement
 Paths assume the estate's path-routed proxy (/sentinel, /governor, /killswitch), as on
 the GB10 and Fly estates; override with ``prefixes`` if an estate differs.
 
+Whole-call deadline (C-W7-09 fix round, red-team F6): every call, not only ``estate_usage``, ends by ``deadline`` seconds
+(default: the ``timeout``), however the reply arrives; ``timeout`` alone is a per-socket wait and a server that sends a
+byte at a time never trips it. A call past its deadline is the same failure as an unreachable estate (BLOCK, killed,
+Unmetered, FieldClientError). The call runs in a daemon thread that is abandoned at the deadline, its socket shut
+(best effort); the caller never waits on it.
+
 Hardening: redirects are never followed (a 3xx is a failure); any transport or parse
 error is a failure; an action that was escalated once is not re-checked by the same
 client (rule 5 across calls); the shared secret is only sent over https, or plain http
@@ -51,6 +57,7 @@ import http.client
 import ipaddress
 import json
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -78,6 +85,16 @@ DECISIONS = {"ALLOW", "BLOCK", "ESCALATE"}
 DEFAULT_PREFIXES = {"sentinel": "/sentinel", "governor": "/governor", "killswitch": "/killswitch", "ledger": "/ledger"}
 USAGE_EVENT = "usage.recorded"
 MAX_EVENTS = 200_000
+#: A safety bound, not a business number: the most JSON values a ledger reply may hold, checked by counting `,` in the
+#: raw bytes BEFORE any parse (every extra array element or object member costs one comma), so a body of millions of
+#: `{}` that fits under MAX_LEDGER_BYTES is refused without being built (red-team F5). 16 = MAX_EVENTS events at up to
+#: 16 separators each; a real event (event + payload, about 14) fits.
+MAX_STRUCTURE = MAX_EVENTS * 16
+#: A safety bound: the largest token count accepted. It is the spend-governor's own bound on a usage count
+#: (``spend_governor.core.MAX_AMOUNT``, which its UsageRequest enforces); a larger value cannot have come from the
+#: governor, so it is refused, not summed (red-team F9). ``tests/test_field_client_estate_usage_hardening.py`` holds the
+#: two equal.
+MAX_COUNT = 10**12
 _TS_KEYS = ("ts", "timestamp", "recorded_at", "created_at")
 # Other agents' governor records are untrusted input that ends up as snapshot keys and report cells: both ids must be
 # identifiers, never free text (no `|`, newline, `$`, space, `/`). The model id also allows a date suffix, a `:`
@@ -86,6 +103,7 @@ _AGENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
 # A response that says it is one page of more, or that the ledger holds more events than it returned.
 _NEXT_PAGE_HEADERS = {"x-next-cursor", "next-cursor", "x-next-page", "x-continuation-token", "x-cursor"}
+_ASCII_DIGITS = re.compile(r"[0-9]{1,15}")
 
 
 # -- an opener that never follows redirects (source: cost_optimizer/safe_http.py) --
@@ -161,19 +179,26 @@ class _Unreachable(Exception):
     pass
 
 
+class _Refused(_Unreachable):
+    """A reply that was received and refused before any parse (too complex); never raised by the three small calls."""
+
+
 @dataclass(frozen=True)
 class UsageRecord:
     """One `usage.recorded` event of the estate ledger: counts only, never the governor `note`.
 
-    `cache_write_5m` / `cache_write_1h` are None when the record has no cache-write fields (FF-P2): the record's
-    USD is then not computable. `cache_write_unsplit` is set when the ledger gave one undivided cache-write count.
+    `cache_read_tokens` is None when the event carries no cache-read count (ADR-0180 P7a: the governor's
+    `usage.recorded` payload does not have one today): no zero is assumed and the record's USD is not computable
+    (`cache_read_not_computable`). `cache_write_5m` / `cache_write_1h` are None when the record has no cache-write
+    fields (FF-P2): the record's USD is then not computable. `cache_write_unsplit` is set when the ledger gave one
+    undivided cache-write count. A count that is present but invalid is never a None: it fails the whole read.
     """
     agent_id: str
     model: str
     ts: datetime
     input_tokens: int
     output_tokens: int
-    cache_read_tokens: int
+    cache_read_tokens: int | None
     cache_write_5m: int | None = None
     cache_write_1h: int | None = None
     cache_write_unsplit: int | None = None
@@ -184,13 +209,19 @@ class UsageRecord:
         return self.cache_write_5m is None and self.cache_write_1h is None and self.cache_write_unsplit is None
 
     @property
+    def cache_read_not_computable(self) -> bool:
+        return self.cache_read_tokens is None
+
+    @property
     def not_computable(self) -> tuple[str, ...]:
-        return ("FF-P2: cache writes not recorded",) if self.ff_p2 else ()
+        out = ("FF-P2: cache reads not recorded",) if self.cache_read_not_computable else ()
+        return out + (("FF-P2: cache writes not recorded",) if self.ff_p2 else ())
 
 
 class FieldClient:
     def __init__(self, base_url: str, agent_id: str, token_id: str, shared_secret: str | None = None,
-                 timeout: float = 10.0, opener=NO_REDIRECT, prefixes: dict | None = None):
+                 timeout: float = 10.0, opener=NO_REDIRECT, prefixes: dict | None = None,
+                 deadline: float | None = None):
         if not (base_url and agent_id and token_id):
             raise ValueError("base_url, agent_id and token_id are required")
         u = urllib.parse.urlparse(base_url)
@@ -203,7 +234,12 @@ class FieldClient:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
             # None means "no timeout" to urllib (a stalled peer would block check() and killed() for ever); NaN and inf the same
             raise ValueError("timeout must be a finite number of seconds greater than 0")
+        if deadline is None:
+            deadline = timeout   # no new number: a call may take no longer in total than one socket wait (red-team F6)
+        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not 0 < deadline < float("inf"):
+            raise ValueError("deadline must be a finite number of seconds greater than 0")
         self.base_url = base_url.rstrip("/")
+        self.deadline = deadline
         self.agent_id = agent_id
         self._token_id = token_id
         self._secret = shared_secret
@@ -216,10 +252,12 @@ class FieldClient:
         return f"FieldClient(base_url={self.base_url!r}, agent_id={self.agent_id!r})"
 
     def _request(self, method: str, service: str, path: str, body: dict | None = None,
-                 max_bytes: int = MAX_RESPONSE_BYTES) -> tuple[int, object, dict]:
-        """One call; (status, parsed JSON or None, response headers). A 3xx or any non-2xx is returned as its status
-        with None and no headers (an HTTPError's headers are not read: its body is never a result). Every transport
-        check is here, so every call goes through it: scheme, same host, no redirect, no proxy, the read cap."""
+                 max_bytes: int = MAX_RESPONSE_BYTES, max_structure: int | None = None) -> tuple[int, object, list]:
+        """One call; (status, parsed JSON or None, response headers as (lower-case name, value) pairs, repeats kept).
+        A 3xx or any non-2xx is returned as its status with None and no headers (an HTTPError's headers are not read:
+        its body is never a result). Every transport check is here, so every call goes through it: scheme, same host,
+        no redirect, no proxy, the read cap, and a whole-call deadline (the per-socket timeout alone lets a server that
+        sends a byte at a time hold the call for ever). A JSON object with a repeated key is not a result (F7)."""
         headers = {"content-type": "application/json"}
         if self._secret:
             headers["x-field-auth"] = self._secret
@@ -237,19 +275,42 @@ class FieldClient:
         if not same:
             raise _Unreachable(service)
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        box: dict = {}
+
+        def work():
+            try:
+                with self._open(req, timeout=self.timeout) as resp:
+                    box["resp"] = resp
+                    status, raw = status_of(resp), resp.read(max_bytes + 1)
+                    box["out"] = (status, raw, _headers(resp))
+            except urllib.error.HTTPError as e:  # includes every 3xx: redirects are never followed
+                e.close()
+                box["out"] = (e.code, None, [])
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
+                box["failed"] = True
+            except BaseException:  # noqa: BLE001 - whatever else an opener raises is a failure, never a result
+                box["failed"] = True
+
+        t = threading.Thread(target=work, name="field-client-call", daemon=True)
         try:
-            with self._open(req, timeout=self.timeout) as resp:
-                status, raw = status_of(resp), resp.read(max_bytes + 1)
-                resp_headers = _headers(resp)
-                if len(raw) > max_bytes:
-                    raw = b""                      # refused: no body, so every rule fails closed
-        except urllib.error.HTTPError as e:  # includes every 3xx: redirects are never followed
-            e.close()
-            return e.code, None, {}
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
+            t.start()
+        except RuntimeError:
             raise _Unreachable(service) from None
+        t.join(self.deadline)
+        if t.is_alive():  # the deadline: abandon the call; close its socket if there is one so the thread ends
+            _abort(box.get("resp"))
+            raise _Unreachable(service)
+        if box.get("failed") or "out" not in box:
+            raise _Unreachable(service)
+        status, raw, resp_headers = box["out"]
+        if raw is None:
+            return status, None, []
+        if len(raw) > max_bytes:
+            raw = b""                              # refused: no body, so every rule fails closed
+        elif max_structure is not None and raw.count(b",") > max_structure:
+            raise _Refused(service)                # too many values to build: refused before any parse (F5)
         try:
-            parsed = json.loads(raw) if raw else None
+            parsed = json.loads(raw, object_pairs_hook=_no_duplicate_keys) if raw else None
         except (ValueError, RecursionError):
             parsed = None
         return (status if status is not None else -1), parsed, resp_headers
@@ -305,15 +366,20 @@ class FieldClient:
         `{event_type, agent_id, payload, hash, prev_hash, <timestamp>}` where payload is the governor's usage record
         `{model, input_tokens, output_tokens, cache_read_tokens, ...}`. The event timestamp key
         (`ts` | `timestamp` | `recorded_at` | `created_at`, event or payload level) is read from either level.
-        Cache-write fields do not exist today (FF-P2); when the governor gains them they are read as
+        Cache-read and cache-write fields do not exist today (ADR-0180 P7a, FF-P2): an absent `cache_read_tokens` makes
+        that record's `cache_read_tokens` None (not computable; no zero is assumed); a present one must be a valid count.
+        When the governor gains the cache-write fields they are read as
         `cache_write_5m_tokens` + `cache_write_1h_tokens` (both, or neither) or one `cache_write_tokens` (unsplit).
         `source` must be "sealed-ledger": "governor" and "none" are refused before any call.
 
         Fail-closed: unreachable, non-200 (a 3xx included), a body that is not a list, a response that says it is
-        one page of more (a `Link: ...; rel="next"` or a next-cursor header) or whose `X-Total-Count` differs from
-        the events returned, any event that is not a dict of the shape above, an agent_id or payload.model that is
-        not an identifier, a non-integer or negative count, a missing timestamp, an event of another type (the
-        server ignored the filter), a repeated event (same hash / event_id), a reply over MAX_LEDGER_BYTES, or more
+        one page of more (a `Link` whose rel list holds `next`, RFC 8288, quoted or not, or a next-cursor header), a
+        repeated `Link` or `X-Total-Count` header, an `X-Total-Count` that is not ASCII digits or differs from the
+        events returned, a JSON object with a repeated key, a reply holding more than MAX_STRUCTURE values (counted
+        before any parse), a call that outlives the client's `deadline`, any event that is not a dict of the shape above, an agent_id or payload.model that is
+        not an identifier, a count that is not an integer in 0..MAX_COUNT (a present `cache_read_tokens` included), a missing or
+        out-of-range timestamp, an event of another type (the
+        server ignored the filter), a repeated event (same hash or same event_id), a reply over MAX_LEDGER_BYTES, or more
         than MAX_EVENTS -> FieldClientError, and nothing is returned: partial data is never presented as the
         estate's usage. Only the shared secret travels (x-field-auth); the token id is never sent or named. The
         governor `note` is free text and is never read into a record. Error texts carry positions and field names,
@@ -327,32 +393,45 @@ class FieldClient:
         try:
             status, body, headers = self._request("GET", "ledger",
                                                   f"/events?event_type={urllib.parse.quote(USAGE_EVENT, safe='')}",
-                                                  max_bytes=MAX_LEDGER_BYTES)
+                                                  max_bytes=MAX_LEDGER_BYTES, max_structure=MAX_STRUCTURE)
+        except _Refused:
+            raise FieldClientError("sealed-ledger reply holds too many values to read: estate usage not read") from None
         except _Unreachable:
             raise FieldClientError("sealed-ledger unreachable: estate usage not read") from None
         if status != 200:
             raise FieldClientError(f"sealed-ledger HTTP {status}: estate usage not read")
         if not isinstance(body, list):
             raise FieldClientError("sealed-ledger body is not a JSON list of events: estate usage not read")
-        link = headers.get("link") or ""
-        if 'rel="next"' in link.lower().replace("'", '"') or any(h in _NEXT_PAGE_HEADERS for h in headers):
+        names = [n for n, _ in headers]
+        if names.count("link") > 1 or names.count("x-total-count") > 1:  # which one a reader sees is not defined: refuse (F1)
+            raise FieldClientError("sealed-ledger sent a repeated Link or X-Total-Count header: estate usage not read")
+        link = next((v for n, v in headers if n == "link"), "")
+        if _link_has_next(link) or any(n in _NEXT_PAGE_HEADERS for n in names):
             raise FieldClientError("sealed-ledger response is paginated (next-page header): estate usage not read")
-        total = (headers.get("x-total-count") or "").strip()
-        if total and (not total.isdigit() or int(total) != len(body)):
+        total = next((v for n, v in headers if n == "x-total-count"), "").strip()
+        if total and (not _ASCII_DIGITS.fullmatch(total) or int(total) != len(body)):
             raise FieldClientError("sealed-ledger X-Total-Count differs from the events returned: estate usage not read")
         if len(body) > MAX_EVENTS:
             raise FieldClientError(f"sealed-ledger returned more than {MAX_EVENTS} events: estate usage not read")
         out: list[UsageRecord] = []
-        seen: set[str] = set()
-        for i, ev in enumerate(body):
-            rec = _usage_record(ev, i)
-            key = rec.event_id or (ev.get("hash") if isinstance(ev.get("hash"), str) else None)
-            if key is not None:
-                if key in seen:  # the ledger hash is unique by construction: a repeat is a replay, retry or overlap
-                    raise FieldClientError(f"event {i}: duplicate event hash: estate usage not read")
-                seen.add(key)
-            if start <= rec.ts < end:
-                out.append(rec)
+        seen_hash: set[str] = set()
+        seen_id: set[str] = set()
+        try:
+            for i, ev in enumerate(body):
+                rec = _usage_record(ev, i)
+                # A repeat of the ledger hash OR of the governor's event id is a replay, retry or overlap (F4a).
+                h = ev.get("hash") if isinstance(ev.get("hash"), str) else None
+                e = ev["payload"].get("event_id") if isinstance(ev["payload"].get("event_id"), str) else None
+                if (h is not None and h in seen_hash) or (e is not None and e in seen_id):
+                    raise FieldClientError(f"event {i}: duplicate event hash or event_id: estate usage not read")
+                if h is not None:
+                    seen_hash.add(h)
+                if e is not None:
+                    seen_id.add(e)
+                if start <= rec.ts < end:
+                    out.append(rec)
+        except (ValueError, OverflowError):  # belt and braces: nothing a body does may escape as another exception type
+            raise FieldClientError("sealed-ledger event could not be read: estate usage not read") from None
         return out
 
     def guard(self, action: str) -> Verdict:
@@ -376,17 +455,17 @@ def _parse_ts(v) -> datetime | None:
         return None
     try:
         dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-    except ValueError:
+        return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):   # OverflowError: an offset that moves the date out of range (F8)
         return None
-    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
 
 
 def _count(d: dict, key: str, where: str, required: bool = True) -> int | None:
+    if key not in d and not required:
+        return None          # absent is not a value; present-but-null is invalid (below)
     v = d.get(key)
-    if v is None and not required:
-        return None
-    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-        raise FieldClientError(f"{where}: {key} is not a non-negative integer: estate usage not read")
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_COUNT:
+        raise FieldClientError(f"{where}: {key} is not an integer from 0 to {MAX_COUNT}: estate usage not read")
     return v
 
 
@@ -421,17 +500,93 @@ def _usage_record(ev, i: int) -> UsageRecord:
         raise FieldClientError(f"{where}: cache_write_tokens and the 5m/1h split cannot both be present: estate usage not read")
     eid = p.get("event_id") if isinstance(p.get("event_id"), str) else (ev.get("hash") if isinstance(ev.get("hash"), str) else None)
     return UsageRecord(agent, model, ts, _count(p, "input_tokens", where), _count(p, "output_tokens", where),
-                       _count(p, "cache_read_tokens", where), cw5, cw1, unsplit,
+                       _count(p, "cache_read_tokens", where, required=False), cw5, cw1, unsplit,
                        eid[:128] if eid and eid.isprintable() else None)
 
 
-def _headers(resp) -> dict:
-    """Response headers with lower-cased names ({} when the response object has none)."""
+def _headers(resp) -> list[tuple[str, str]]:
+    """Response headers as (lower-cased name, value) pairs, a repeated header kept as repeats ([] when none)."""
     h = getattr(resp, "headers", None)
     try:
-        return {str(k).lower(): str(v) for k, v in h.items()} if h is not None else {}
+        return [(str(k).lower(), str(v)) for k, v in h.items()] if h is not None else []
     except (AttributeError, TypeError):
-        return {}
+        return []
+
+
+def _abort(resp) -> None:
+    """Best effort at the deadline: shut the socket of a reply that is still being read so its thread ends."""
+    try:
+        sock = resp.fp.raw._sock  # noqa: SLF001 - http.client's own socket; absent on a test double
+        sock.shutdown(2)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        resp.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _no_duplicate_keys(pairs):
+    """object_pairs_hook: a JSON object with a repeated key is ambiguous (parsers disagree on which wins), so it is
+    not a result (F7)."""
+    d: dict = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("duplicate key")
+        d[k] = v
+    return d
+
+
+def _link_has_next(value: str) -> bool:
+    """RFC 8288: does a Link field value carry any link whose rel parameter lists `next`? The value is a comma
+    separated list of `<uri>; param=value` links; `rel` (or `rel*`) is a space separated list, quoted or not, any
+    case; single quotes are read as quotes too (fail closed). A value that cannot be tokenised (an unterminated quote
+    or `<`) is treated as paginated."""
+    links: list[list[str]] = [[""]]            # links -> params -> text
+    quote = None
+    angle = False
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        if quote:
+            if ch == "\\" and i + 1 < len(value):
+                links[-1][-1] += value[i + 1]
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            links[-1][-1] += ch
+        elif angle:
+            if ch == ">":
+                angle = False
+            links[-1][-1] += ch
+        elif ch in "\"'":
+            quote = ch
+            links[-1][-1] += ch
+        elif ch == "<":
+            angle = True
+            links[-1][-1] += ch
+        elif ch == ",":
+            links.append([""])
+        elif ch == ";":
+            links[-1].append("")
+        else:
+            links[-1][-1] += ch
+        i += 1
+    if quote or angle:
+        return True
+    for params in links:
+        for p in params[1:]:
+            name, eq, val = p.partition("=")
+            if not eq or name.strip().lower() not in ("rel", "rel*"):
+                continue
+            val = val.strip()
+            if name.strip().lower() == "rel*":
+                val = urllib.parse.unquote(val.rsplit("'", 1)[-1]) if val.count("'") >= 2 else urllib.parse.unquote(val)
+            val = val.strip("\"'")
+            if "next" in val.lower().split():
+                return True
+    return False
 
 
 _INTERNAL_NETWORKS = tuple(ipaddress.ip_network(n) for n in (

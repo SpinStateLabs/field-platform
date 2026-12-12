@@ -20,6 +20,7 @@ import json
 import re
 import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 from collections import Counter
@@ -46,7 +47,9 @@ def test_the_file_is_versioned_named_test_only_and_covers_every_rule():
     ids = [v["id"] for v in VECTORS]
     assert len(ids) == len(set(ids))
     assert set(DOC["rules"]) == {v["rule"] for v in VECTORS} == {"R1", "R2", "R3", "R4", "R5", "U", "T"}
-    assert DOC["limits"]["max_response_bytes"] == fc.MAX_RESPONSE_BYTES
+    assert DOC["version"] == 2 and "2" in DOC["changes"]            # ADR-0180 P5: a format change bumps the version
+    assert DOC["limits"] == {"max_response_bytes": fc.MAX_RESPONSE_BYTES, "max_ledger_bytes": fc.MAX_LEDGER_BYTES,
+                             "max_events": fc.MAX_EVENTS, "max_structure": fc.MAX_STRUCTURE, "max_count": fc.MAX_COUNT}
 
 
 def test_the_file_carries_no_estate_app_host_or_path_names():
@@ -61,8 +64,25 @@ def test_the_file_carries_no_estate_app_host_or_path_names():
 
 # -- playing the estate ---------------------------------------------------------------------------------------------
 
+def eval_count(c) -> int:
+    """A body_repeat count: a number, or a limit name plus an offset such as ``max_events+1``."""
+    if isinstance(c, int):
+        return c
+    name, _, off = c.partition("+")
+    return DOC["limits"][name] + int(off or 0)
+
+
+def _header_pairs(headers) -> list:
+    """An estate's headers: a dict, or a list of [name, value] pairs so that a header can repeat (format version 2)."""
+    return list(headers.items()) if isinstance(headers, dict) else [tuple(p) for p in headers]
+
+
 def _body_bytes(spec: dict) -> bytes:
-    if "body_raw" in spec:
+    if "body_repeat" in spec:
+        r = spec["body_repeat"]
+        n = int(eval_count(r["count"]))
+        raw = b"[" + b",".join([json.dumps(r["item"]).encode()] * n) + b"]"
+    elif "body_raw" in spec:
         raw = spec["body_raw"].encode()
     elif spec.get("body") is None:
         raw = b""
@@ -71,7 +91,9 @@ def _body_bytes(spec: dict) -> bytes:
     pad = spec.get("body_pad_to")
     if pad:
         size = {"max_response_bytes": DOC["limits"]["max_response_bytes"],
-                "max_response_bytes+1": DOC["limits"]["max_response_bytes"] + 1}[pad]
+                "max_response_bytes+1": DOC["limits"]["max_response_bytes"] + 1,
+                "max_ledger_bytes": DOC["limits"]["max_ledger_bytes"],
+                "max_ledger_bytes+1": DOC["limits"]["max_ledger_bytes"] + 1}[pad]
         assert len(raw) < size
         raw += b" " * (size - len(raw))
     return raw
@@ -90,13 +112,15 @@ class Estate:
 
 
 class _Resp:
-    def __init__(self, status, raw, headers):
-        self.status, self._raw = status, raw
+    def __init__(self, status, raw, headers, drip=None):
+        self.status, self._raw, self._drip = status, raw, drip
         self.headers = email.message.Message()
-        for k, v in headers.items():
-            self.headers[k] = v
+        for k, v in _header_pairs(headers):
+            self.headers[k] = v          # Message appends: a repeated header stays repeated
 
     def read(self, n=-1):
+        if self._drip:                   # a reply that arrives a byte per interval: the whole read takes this long
+            time.sleep(self._drip["interval"] * len(self._raw))
         return self._raw if n is None or n < 0 else self._raw[:n]
 
     def __enter__(self):
@@ -120,10 +144,10 @@ class ScriptedOpener:
         raw, headers, status = _body_bytes(spec), spec.get("headers", {}), spec["status"]
         if status >= 300:                                    # what NO_REDIRECT does: a 3xx is an HTTPError, never followed
             m = email.message.Message()
-            for k, v in headers.items():
+            for k, v in _header_pairs(headers):
                 m[k] = v
             raise urllib.error.HTTPError(req.full_url, status, "vector", m, io.BytesIO(raw))
-        return _Resp(status, raw, headers)
+        return _Resp(status, raw, headers, spec.get("drip"))
 
 
 class SocketEstate:
@@ -140,11 +164,22 @@ class SocketEstate:
                     return
                 raw = _body_bytes(spec)
                 self.send_response(spec["status"])
-                for k, v in spec.get("headers", {}).items():
+                for k, v in _header_pairs(spec.get("headers", {})):
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
-                self.wfile.write(raw)
+                drip = spec.get("drip")
+                try:
+                    if drip:                     # a byte per interval: no single socket wait ever times out
+                        self.wfile.flush()
+                        for i in range(len(raw)):
+                            self.wfile.write(raw[i:i + 1])
+                            self.wfile.flush()
+                            time.sleep(drip["interval"])
+                    else:
+                        self.wfile.write(raw)
+                except OSError:              # the client gave up at its deadline
+                    pass
 
             do_GET = do_POST = _do
 
@@ -166,6 +201,8 @@ class SocketEstate:
 def _build(overrides: dict, base_url: str, opener=None) -> fc.FieldClient:
     cfg = {**CLIENT0, **overrides}
     kw = {"timeout": cfg.get("timeout", 10.0)}
+    if "deadline" in cfg:
+        kw["deadline"] = cfg["deadline"]
     if cfg.get("prefixes"):
         kw["prefixes"] = cfg["prefixes"]
     if opener is not None:
@@ -195,6 +232,15 @@ def _when(s: str) -> datetime:
 
 
 def _run_step(c: fc.FieldClient, step: dict, where: str):
+    t0 = time.monotonic()
+    try:
+        _run_step_inner(c, step, where)
+    finally:
+        if "within_seconds" in step:     # a step that must end by its deadline, not when the server stops dripping
+            assert time.monotonic() - t0 < step["within_seconds"], f"{where}: took longer than {step['within_seconds']} s"
+
+
+def _run_step_inner(c: fc.FieldClient, step: dict, where: str):
     call, want_raise = step["call"], step.get("raises")
     try:
         if call == "check":

@@ -352,14 +352,14 @@ def test_contract_rule1_out_of_scope_blocks(stack):
         assert exc.verdict.decision == "BLOCK" and exc.verdict.clause_id == "D.scope"
 
 
-def test_contract_estate_usage_against_the_real_ledger_fails_closed_on_the_missing_cache_read_count(stack):
-    """C-W7-09 finding. estate_usage (from cost-optimizer, whose shape was never checked against this repo) requires
-    ``payload.cache_read_tokens`` on every ``usage.recorded`` event. The real spend-governor does not write it at this
-    commit (``spend_governor/api.py``, ``usage_payload``: event_id, model, input_tokens, output_tokens, cost_units,
-    price_book, note), so on a real estate today the read raises FieldClientError and returns nothing, never a wrong
-    figure. This test pins that fact. It is meant to fail when the governor gains the field (ledger schema change:
-    ship readers first, ADR-0179 F4) or when the reader is changed on purpose; update it then, with the item that
-    changes it. It does not loosen the reader."""
+def test_contract_estate_usage_against_the_real_ledger_reads_with_cache_counts_not_computable(stack):
+    """C-W7-09 finding, ruled by ADR-0180 P7a (Don 2026-12-12, "b for now."). The real spend-governor does not write
+    ``payload.cache_read_tokens`` or any cache-write count at this commit (``spend_governor/api.py``, ``usage_payload``:
+    event_id, model, input_tokens, output_tokens, cost_units, price_book, note). The reader used to refuse the whole
+    read; it now returns the record with the cache-read count None (not computable): no zero is assumed and no cost
+    figure is made from it. This test holds both halves: the governor still does not write the count (it fails when
+    the governor gains the field, ledger schema change shipped after its readers, ADR-0179 F4, so the reader can be
+    made to require it again), and the real read returns records, not an error."""
     token = stack.mint_token()
     stack.set_cap()
     c, estate = _client(stack, token=token)
@@ -369,17 +369,18 @@ def test_contract_estate_usage_against_the_real_ledger_fails_closed_on_the_missi
     assert {"model", "input_tokens", "output_tokens", "event_id"} <= set(ev["payload"])
     assert "cache_read_tokens" not in ev["payload"]            # the gap
     now = datetime.now(timezone.utc)
-    try:
-        c.estate_usage(now - timedelta(hours=1), now + timedelta(hours=1))
-        raise AssertionError("expected FieldClientError")
-    except FieldClientError as exc:
-        assert "cache_read_tokens" in str(exc) and "estate usage not read" in str(exc)
-        assert "contract note" not in str(exc)
+    recs = c.estate_usage(now - timedelta(hours=1), now + timedelta(hours=1))
+    assert [(r.agent_id, r.model, r.input_tokens, r.output_tokens, r.cache_read_tokens) for r in recs] ==         [(AGENT_ID, "claude-haiku-4-5", 1000, 200, None)]
+    r = recs[0]
+    assert r.cache_read_not_computable and r.ff_p2
+    assert r.not_computable == ("FF-P2: cache reads not recorded", "FF-P2: cache writes not recorded")
+    assert "contract note" not in repr(recs)
+    assert c.estate_usage(now - timedelta(hours=3), now - timedelta(hours=2)) == []
     assert ("GET", "/ledger/events") in estate.seen
     assert estate.count("/sentinel/check") == 0                # a read asks no verdict: the caller guards it first
 
 
-def test_contract_estate_usage_reads_a_real_ledger_event_once_the_count_is_present(stack):
+def test_contract_estate_usage_reads_a_real_ledger_event_with_the_count_supplied(stack):
     """The rest of the real event already matches the reader: a real ledger served by the real app, with the one
     missing count supplied by an estate that writes it, reads back as a UsageRecord (window filter included)."""
     token = stack.mint_token()
@@ -401,6 +402,6 @@ def test_contract_estate_usage_reads_a_real_ledger_event_once_the_count_is_prese
     now = datetime.now(timezone.utc)
     recs = c2.estate_usage(now - timedelta(hours=1), now + timedelta(hours=1))
     assert [(r.agent_id, r.model, r.input_tokens, r.output_tokens, r.cache_read_tokens) for r in recs] ==         [(AGENT_ID, "claude-haiku-4-5", 1000, 200, 30)]
-    assert recs[0].ff_p2 and "note" not in repr(recs)
+    assert recs[0].ff_p2 and not recs[0].cache_read_not_computable and "note" not in repr(recs)
     assert c2.estate_usage(now - timedelta(hours=3), now - timedelta(hours=2)) == []
     assert served and real is stack.ledger
