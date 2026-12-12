@@ -82,6 +82,10 @@ An agent that never calls it is not governed (cooperative perimeter).
   imports only the standard library. Tests: `tests/test_field_client.py`
   (the source's 13 tests, 5 gap-closing additions, 6 contract tests against
   the real sentinel, governor and kill-switch apps via an in-process opener).
+  C-W7-09 (ADR-0180 P1, P1a, P2): `estate_usage`, `UsageRecord`, `FieldClientError` and the
+  header-returning `_request` from the cost-optimizer copy, with every transport check of this
+  module on the new path; published vectors `contract/field-client-vectors.json` (version 1),
+  run in process and over a loopback socket by `tests/test_field_client_vectors.py`.
 - Adversarial tests: sentinel-down ⇒ blocked (pins the previously untested
   client-side fail-closed branch of `governed.py`); killed / unknown /
   kill-switch-down ⇒ halt; no-cap usage refused; rogue model + burst

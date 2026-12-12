@@ -29,20 +29,33 @@ error is a failure; an action that was escalated once is not re-checked by the s
 client (rule 5 across calls); the shared secret is only sent over https, or plain http
 to a loopback or private-network address (the GB10 LAN estate).
 
+``estate_usage(start, end)`` is one read, added from cost-optimizer (C-W7-09, ADR-0180 P1): the usage records of
+every agent on the estate, from the sealed ledger. The same fail-closed rules apply, and a body that does not
+match the expected shape is a hard failure (``FieldClientError``) with no partial data. The caller guards it under
+its own action scope first. Its response cap is larger than the other calls' (``MAX_LEDGER_BYTES``): a list of
+events cannot fit in 64 KiB; a reply over that cap is refused, never truncated.
+
 What this module does NOT do: it sends no operator identity headers, holds no
 token beyond the opaque ``token_id`` it is given, never retries, never sleeps,
-and makes no request other than the three it documents (``POST /check``,
-``GET /heartbeat/{agent}``, ``POST /usage``), each only when the caller asks.
+and makes no request other than the four it documents (``POST /check``,
+``GET /heartbeat/{agent}``, ``POST /usage``, and for ``estate_usage`` only
+``GET /events?event_type=usage.recorded``), each only when the caller asks.
+
+Published vectors: ``packages/field-agent/contract/field-client-vectors.json`` holds, for each rule and the usage
+read, the request and response that must yield BLOCK, killed, stop, halt, no re-check or a hard failure. A copy
+of this file elsewhere is held to those vectors (ADR-0179 S5, S9).
 """
 from __future__ import annotations
 
 import http.client
 import ipaddress
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 __all__ = [
     "DECISIONS",
@@ -51,15 +64,28 @@ __all__ = [
     "Blocked",
     "Escalated",
     "FieldClient",
+    "FieldClientError",
     "FieldStop",
     "Halted",
     "Unmetered",
+    "UsageRecord",
     "Verdict",
     "status_of",
 ]
 
 DECISIONS = {"ALLOW", "BLOCK", "ESCALATE"}
-DEFAULT_PREFIXES = {"sentinel": "/sentinel", "governor": "/governor", "killswitch": "/killswitch"}
+# /ledger is the sealed-ledger's prefix by analogy with the three verified ones; an estate that differs overrides it.
+DEFAULT_PREFIXES = {"sentinel": "/sentinel", "governor": "/governor", "killswitch": "/killswitch", "ledger": "/ledger"}
+USAGE_EVENT = "usage.recorded"
+MAX_EVENTS = 200_000
+_TS_KEYS = ("ts", "timestamp", "recorded_at", "created_at")
+# Other agents' governor records are untrusted input that ends up as snapshot keys and report cells: both ids must be
+# identifiers, never free text (no `|`, newline, `$`, space, `/`). The model id also allows a date suffix, a `:`
+# provider prefix and the `[1m]` context suffix.
+_AGENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
+# A response that says it is one page of more, or that the ledger holds more events than it returned.
+_NEXT_PAGE_HEADERS = {"x-next-cursor", "next-cursor", "x-next-page", "x-continuation-token", "x-cursor"}
 
 
 # -- an opener that never follows redirects (source: cost_optimizer/safe_http.py) --
@@ -81,6 +107,8 @@ NO_REDIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRe
 
 #: A reply larger than this is refused, not read into memory (reviewer C-41 finding 2).
 MAX_RESPONSE_BYTES = 64 * 1024
+#: The cap for ``estate_usage`` only: a list of ledger events. Larger is refused, as above (never truncated).
+MAX_LEDGER_BYTES = 64 << 20
 
 
 def status_of(resp) -> int | None:
@@ -125,8 +153,39 @@ class Unmetered(FieldStop):
     pass
 
 
+class FieldClientError(FieldStop):
+    """An estate read that failed or returned an unexpected shape. Nothing was read (no partial data)."""
+
+
 class _Unreachable(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class UsageRecord:
+    """One `usage.recorded` event of the estate ledger: counts only, never the governor `note`.
+
+    `cache_write_5m` / `cache_write_1h` are None when the record has no cache-write fields (FF-P2): the record's
+    USD is then not computable. `cache_write_unsplit` is set when the ledger gave one undivided cache-write count.
+    """
+    agent_id: str
+    model: str
+    ts: datetime
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_5m: int | None = None
+    cache_write_1h: int | None = None
+    cache_write_unsplit: int | None = None
+    event_id: str | None = None
+
+    @property
+    def ff_p2(self) -> bool:
+        return self.cache_write_5m is None and self.cache_write_1h is None and self.cache_write_unsplit is None
+
+    @property
+    def not_computable(self) -> tuple[str, ...]:
+        return ("FF-P2: cache writes not recorded",) if self.ff_p2 else ()
 
 
 class FieldClient:
@@ -156,7 +215,11 @@ class FieldClient:
     def __repr__(self) -> str:  # never show the token or the secret
         return f"FieldClient(base_url={self.base_url!r}, agent_id={self.agent_id!r})"
 
-    def _call(self, method: str, service: str, path: str, body: dict | None = None) -> tuple[int, dict | None]:
+    def _request(self, method: str, service: str, path: str, body: dict | None = None,
+                 max_bytes: int = MAX_RESPONSE_BYTES) -> tuple[int, object, dict]:
+        """One call; (status, parsed JSON or None, response headers). A 3xx or any non-2xx is returned as its status
+        with None and no headers (an HTTPError's headers are not read: its body is never a result). Every transport
+        check is here, so every call goes through it: scheme, same host, no redirect, no proxy, the read cap."""
         headers = {"content-type": "application/json"}
         if self._secret:
             headers["x-field-auth"] = self._secret
@@ -176,19 +239,24 @@ class FieldClient:
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with self._open(req, timeout=self.timeout) as resp:
-                status, raw = status_of(resp), resp.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) > MAX_RESPONSE_BYTES:
+                status, raw = status_of(resp), resp.read(max_bytes + 1)
+                resp_headers = _headers(resp)
+                if len(raw) > max_bytes:
                     raw = b""                      # refused: no body, so every rule fails closed
         except urllib.error.HTTPError as e:  # includes every 3xx: redirects are never followed
             e.close()
-            return e.code, None
+            return e.code, None, {}
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
             raise _Unreachable(service) from None
         try:
             parsed = json.loads(raw) if raw else None
         except (ValueError, RecursionError):
             parsed = None
-        return (status if status is not None else -1), parsed if isinstance(parsed, dict) else None
+        return (status if status is not None else -1), parsed, resp_headers
+
+    def _call(self, method: str, service: str, path: str, body: dict | None = None) -> tuple[int, dict | None]:
+        status, parsed, _ = self._request(method, service, path, body)
+        return status, parsed if isinstance(parsed, dict) else None
 
     def check(self, action: str) -> Verdict:
         """Rule 1: anything but a well-formed 200 verdict is BLOCK."""
@@ -229,6 +297,64 @@ class FieldClient:
         if status not in (200, 201):
             raise Unmetered(f"spend-governor HTTP {status}: spend is unmetered (404 = no cap)")
 
+    def estate_usage(self, start: datetime, end: datetime, source: str = "sealed-ledger") -> list[UsageRecord]:
+        """Every agent's `usage.recorded` events on the estate with start <= ts < end (UTC).
+
+        Shape implemented (from the sealed-ledger's own tests and app, and the contract test in
+        tests/test_field_client.py): `GET {ledger}/events?event_type=usage.recorded` -> a JSON list of events
+        `{event_type, agent_id, payload, hash, prev_hash, <timestamp>}` where payload is the governor's usage record
+        `{model, input_tokens, output_tokens, cache_read_tokens, ...}`. The event timestamp key
+        (`ts` | `timestamp` | `recorded_at` | `created_at`, event or payload level) is read from either level.
+        Cache-write fields do not exist today (FF-P2); when the governor gains them they are read as
+        `cache_write_5m_tokens` + `cache_write_1h_tokens` (both, or neither) or one `cache_write_tokens` (unsplit).
+        `source` must be "sealed-ledger": "governor" and "none" are refused before any call.
+
+        Fail-closed: unreachable, non-200 (a 3xx included), a body that is not a list, a response that says it is
+        one page of more (a `Link: ...; rel="next"` or a next-cursor header) or whose `X-Total-Count` differs from
+        the events returned, any event that is not a dict of the shape above, an agent_id or payload.model that is
+        not an identifier, a non-integer or negative count, a missing timestamp, an event of another type (the
+        server ignored the filter), a repeated event (same hash / event_id), a reply over MAX_LEDGER_BYTES, or more
+        than MAX_EVENTS -> FieldClientError, and nothing is returned: partial data is never presented as the
+        estate's usage. Only the shared secret travels (x-field-auth); the token id is never sent or named. The
+        governor `note` is free text and is never read into a record. Error texts carry positions and field names,
+        never values from the body.
+        """
+        if source != "sealed-ledger":
+            raise FieldClientError(f"estate read refused: read_source {source!r} has no verified read endpoint; "
+                                   "use the sealed ledger")
+        if not (isinstance(start, datetime) and isinstance(end, datetime) and start.tzinfo and end.tzinfo and start < end):
+            raise FieldClientError("estate read refused: start and end must be timezone-aware with start < end")
+        try:
+            status, body, headers = self._request("GET", "ledger",
+                                                  f"/events?event_type={urllib.parse.quote(USAGE_EVENT, safe='')}",
+                                                  max_bytes=MAX_LEDGER_BYTES)
+        except _Unreachable:
+            raise FieldClientError("sealed-ledger unreachable: estate usage not read") from None
+        if status != 200:
+            raise FieldClientError(f"sealed-ledger HTTP {status}: estate usage not read")
+        if not isinstance(body, list):
+            raise FieldClientError("sealed-ledger body is not a JSON list of events: estate usage not read")
+        link = headers.get("link") or ""
+        if 'rel="next"' in link.lower().replace("'", '"') or any(h in _NEXT_PAGE_HEADERS for h in headers):
+            raise FieldClientError("sealed-ledger response is paginated (next-page header): estate usage not read")
+        total = (headers.get("x-total-count") or "").strip()
+        if total and (not total.isdigit() or int(total) != len(body)):
+            raise FieldClientError("sealed-ledger X-Total-Count differs from the events returned: estate usage not read")
+        if len(body) > MAX_EVENTS:
+            raise FieldClientError(f"sealed-ledger returned more than {MAX_EVENTS} events: estate usage not read")
+        out: list[UsageRecord] = []
+        seen: set[str] = set()
+        for i, ev in enumerate(body):
+            rec = _usage_record(ev, i)
+            key = rec.event_id or (ev.get("hash") if isinstance(ev.get("hash"), str) else None)
+            if key is not None:
+                if key in seen:  # the ledger hash is unique by construction: a repeat is a replay, retry or overlap
+                    raise FieldClientError(f"event {i}: duplicate event hash: estate usage not read")
+                seen.add(key)
+            if start <= rec.ts < end:
+                out.append(rec)
+        return out
+
     def guard(self, action: str) -> Verdict:
         """Call before every write. Returns on ALLOW; raises otherwise. Never retries."""
         if self.killed():
@@ -242,6 +368,70 @@ class FieldClient:
             self._escalated.add(action)
             raise Escalated(f"escalated: {action!r} waits for Don", v)
         raise Blocked(f"blocked: {action!r} ({v.clause_id or v.reason})", v)
+
+
+def _parse_ts(v) -> datetime | None:
+    """ISO 8601 (with Z or an offset, any sub-second precision) -> aware UTC datetime, else None."""
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def _count(d: dict, key: str, where: str, required: bool = True) -> int | None:
+    v = d.get(key)
+    if v is None and not required:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise FieldClientError(f"{where}: {key} is not a non-negative integer: estate usage not read")
+    return v
+
+
+def _usage_record(ev, i: int) -> UsageRecord:
+    where = f"event {i}"
+    if not isinstance(ev, dict):
+        raise FieldClientError(f"{where}: not an object: estate usage not read")
+    if ev.get("event_type") != USAGE_EVENT:
+        raise FieldClientError(f"{where}: event_type is not {USAGE_EVENT!r} (filter not honoured): estate usage not read")
+    agent = ev.get("agent_id")
+    if not isinstance(agent, str) or not _AGENT.fullmatch(agent):
+        raise FieldClientError(f"{where}: agent_id is not an agent id: estate usage not read")
+    p = ev.get("payload")
+    if not isinstance(p, dict):
+        raise FieldClientError(f"{where}: payload is not an object: estate usage not read")
+    model = p.get("model")
+    if not isinstance(model, str) or not _MODEL.fullmatch(model):
+        raise FieldClientError(f"{where}: payload.model is not a model id: estate usage not read")
+    ts = None
+    for k in _TS_KEYS:
+        ts = _parse_ts(ev.get(k)) or _parse_ts(p.get(k))
+        if ts is not None:
+            break
+    if ts is None:
+        raise FieldClientError(f"{where}: no timestamp ({'|'.join(_TS_KEYS)}): estate usage not read")
+    cw5 = _count(p, "cache_write_5m_tokens", where, required=False)
+    cw1 = _count(p, "cache_write_1h_tokens", where, required=False)
+    if (cw5 is None) != (cw1 is None):
+        raise FieldClientError(f"{where}: cache_write_5m_tokens and cache_write_1h_tokens must both be present: estate usage not read")
+    unsplit = _count(p, "cache_write_tokens", where, required=False)
+    if unsplit is not None and cw5 is not None:
+        raise FieldClientError(f"{where}: cache_write_tokens and the 5m/1h split cannot both be present: estate usage not read")
+    eid = p.get("event_id") if isinstance(p.get("event_id"), str) else (ev.get("hash") if isinstance(ev.get("hash"), str) else None)
+    return UsageRecord(agent, model, ts, _count(p, "input_tokens", where), _count(p, "output_tokens", where),
+                       _count(p, "cache_read_tokens", where), cw5, cw1, unsplit,
+                       eid[:128] if eid and eid.isprintable() else None)
+
+
+def _headers(resp) -> dict:
+    """Response headers with lower-cased names ({} when the response object has none)."""
+    h = getattr(resp, "headers", None)
+    try:
+        return {str(k).lower(): str(v) for k, v in h.items()} if h is not None else {}
+    except (AttributeError, TypeError):
+        return {}
 
 
 _INTERNAL_NETWORKS = tuple(ipaddress.ip_network(n) for n in (

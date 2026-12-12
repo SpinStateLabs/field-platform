@@ -1,0 +1,4879 @@
+{
+ "version": 1,
+ "format": "field-agent FieldClient vectors; the runner is packages/field-agent/tests/test_field_client_vectors.py",
+ "test_only": "Every identifier, secret, token, URL and number in this file is made up for these vectors and is not a production, estate or operator value. The host name uses the reserved .invalid top-level domain.",
+ "limits": {
+  "max_response_bytes": 65536
+ },
+ "client": {
+  "base_url": "https://estate.invalid",
+  "agent_id": "vector-agent",
+  "token_id": "vector-token-test-only",
+  "shared_secret": "vector-secret-test-only",
+  "timeout": 10.0
+ },
+ "rules": {
+  "R1": "Unreachable sentinel, or any non-200 or malformed answer on /check: BLOCK.",
+  "R2": "Unreachable kill-switch, or a heartbeat that is not a 200 with killed=false: killed (guard raises Halted).",
+  "R3": "A usage POST not accepted with 200 or 201 (including the no-cap 404), or an invalid record: Unmetered (stop).",
+  "R4": "killed=true for an agent id the kill-switch has never seen: Halted before any sentinel check.",
+  "R5": "An ESCALATE verdict is never retried by the same client until a human clears it: the action is not re-checked.",
+  "U": "estate_usage: any answer or event that does not match the expected shape is a hard failure, with no partial data.",
+  "T": "Transport: the request goes only to the base URL's own http(s) host and port; construction refuses what would defeat a rule."
+ },
+ "vectors": [
+  {
+   "id": "r1-allow",
+   "rule": "R1",
+   "title": "A well-formed 200 ALLOW is the only way to ALLOW; the secret and body are sent.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": false
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "ALLOW"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1,
+    "GET /killswitch/heartbeat/vector-agent": 1
+   }
+  },
+  {
+   "id": "r1-sentinel-500",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 500,
+     "body": {}
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel HTTP 500"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-sentinel-401",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 401,
+     "body": {}
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel HTTP 401"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-sentinel-404-no-route",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 404,
+     "body": {
+      "detail": "no route"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel HTTP 404"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-sentinel-204",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 204,
+     "body": null
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel HTTP 204"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-sentinel-redirect",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 302,
+     "body": {},
+     "headers": {
+      "Location": "https://estate.invalid/elsewhere/check"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel HTTP 302"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-body-not-json",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": null,
+     "body_raw": "not json"
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-body-empty",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": null,
+     "body_raw": ""
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-body-list",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": [
+      "ALLOW"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-decision-unknown",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "MAYBE"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-decision-lowercase",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "allow"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-decision-missing",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "clause_id": "D.scope"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-decision-a-list",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": [
+       "ALLOW"
+      ]
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-decision-null",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-decision-bool",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-reply-over-cap-with-valid-allow-prefix",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW"
+     },
+     "body_pad_to": "max_response_bytes+1"
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "unrecognised verdict"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-sentinel-unreachable",
+   "rule": "R1",
+   "title": "Sentinel answer that is not a well-formed 200 verdict yields BLOCK, never ALLOW.",
+   "estate": {
+    "POST /sentinel/check": {
+     "transport": "error"
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel unreachable"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-reply-exactly-at-cap-is-read",
+   "rule": "R1",
+   "title": "A reply of exactly max_response_bytes is read (the cap is not off by one).",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW"
+     },
+     "body_pad_to": "max_response_bytes"
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "write report"
+     ],
+     "returns": {
+      "decision": "ALLOW"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-block-raises-blocked-with-clause",
+   "rule": "R1",
+   "title": "guard raises Blocked on BLOCK and carries the clause.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": false
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "BLOCK",
+      "clause_id": "D.scope"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "guard",
+     "args": [
+      "transfer funds"
+     ],
+     "raises": "Blocked",
+     "verdict": {
+      "decision": "BLOCK",
+      "clause_id": "D.scope"
+     }
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 1,
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-clause-id-not-printable-is-dropped",
+   "rule": "R1",
+   "title": "A non-printable clause id is dropped; the decision stands.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "BLOCK",
+      "clause_id": "bad\u0007id"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "x"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "clause_id": null
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   }
+  },
+  {
+   "id": "r1-redirect-to-an-allow-is-not-followed",
+   "rule": "R1",
+   "title": "A 302 whose Location would ALLOW is a failure; the target is never requested.",
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 302,
+     "body": {},
+     "headers": {
+      "Location": "https://estate.invalid/elsewhere/check"
+     }
+    },
+    "POST /elsewhere/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    },
+    "GET /elsewhere/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "x"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel HTTP 302"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1
+   },
+   "never_requested": [
+    "POST /elsewhere/check",
+    "GET /elsewhere/check"
+   ]
+  },
+  {
+   "id": "r2-alive-only-on-explicit-false",
+   "rule": "R2",
+   "title": "Only a 200 with killed=false means alive.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": false
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": false
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 1
+   }
+  },
+  {
+   "id": "r2-heartbeat-unreachable",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "transport": "error"
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-heartbeat-500",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 500,
+     "body": {}
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-heartbeat-401",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 401,
+     "body": {}
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-heartbeat-redirect",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 302,
+     "body": {},
+     "headers": {
+      "Location": "https://estate.invalid/elsewhere/heartbeat"
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-killed-true",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": true
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-killed-key-missing",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {}
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-killed-string-false",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": "false"
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-killed-null",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": null
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-killed-zero",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": 0
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-body-a-list",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": [
+      {
+       "killed": false
+      }
+     ]
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-body-not-json",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": null,
+     "body_raw": "not json"
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-body-empty",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": null,
+     "body_raw": ""
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-reply-over-cap",
+   "rule": "R2",
+   "title": "Anything but an explicit killed=false from a 200 is killed; guard halts and asks no sentinel.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": false
+     },
+     "body_pad_to": "max_response_bytes+1"
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r4-unknown-agent-halts-before-any-check",
+   "rule": "R4",
+   "title": "killed=true with status unregistered (an agent id the kill-switch has never seen) halts; the sentinel is never asked.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": true,
+      "status": "unregistered"
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 2
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-killed-agent-halts-before-any-check",
+   "rule": "R2",
+   "title": "A kill takes effect on the next guard, before any check.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": true
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "guard",
+     "args": [
+      "write report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 1
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "r2-agent-id-is-one-encoded-path-segment",
+   "rule": "R2",
+   "title": "The agent id is percent-encoded into one path segment.",
+   "client": {
+    "agent_id": "../x y"
+   },
+   "estate": {
+    "GET /killswitch/heartbeat/..%2Fx%20y": {
+     "status": 200,
+     "body": {
+      "killed": false
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "killed",
+     "args": [],
+     "returns": false
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/..%2Fx%20y": 1
+   }
+  },
+  {
+   "id": "r3-usage-accepted-200",
+   "rule": "R3",
+   "title": "200 and 201 from the governor mean metered; the record is sent as given.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1000,
+      200,
+      5000,
+      "daily digest"
+     ],
+     "returns": null
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-no-cap-404",
+   "rule": "R3",
+   "title": "A usage POST the governor did not accept with 200 or 201 raises Unmetered; spend never continues silently.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 404,
+     "body": {
+      "detail": "no cap"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-governor-500",
+   "rule": "R3",
+   "title": "A usage POST the governor did not accept with 200 or 201 raises Unmetered; spend never continues silently.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 500,
+     "body": {}
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-governor-401",
+   "rule": "R3",
+   "title": "A usage POST the governor did not accept with 200 or 201 raises Unmetered; spend never continues silently.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 401,
+     "body": {}
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-governor-202",
+   "rule": "R3",
+   "title": "A usage POST the governor did not accept with 200 or 201 raises Unmetered; spend never continues silently.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 202,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-governor-204",
+   "rule": "R3",
+   "title": "A usage POST the governor did not accept with 200 or 201 raises Unmetered; spend never continues silently.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 204,
+     "body": null
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-governor-redirect",
+   "rule": "R3",
+   "title": "A usage POST the governor did not accept with 200 or 201 raises Unmetered; spend never continues silently.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 302,
+     "body": {},
+     "headers": {
+      "Location": "https://estate.invalid/elsewhere/usage"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-governor-unreachable",
+   "rule": "R3",
+   "title": "A usage POST the governor did not accept with 200 or 201 raises Unmetered; spend never continues silently.",
+   "estate": {
+    "POST /governor/usage": {
+     "transport": "error"
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "claude-sonnet-5-5",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   }
+  },
+  {
+   "id": "r3-invalid-model-none",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      null,
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-invalid-model-empty",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "",
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-invalid-model-number",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      5,
+      1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-invalid-negative-input",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "m",
+      -1,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-invalid-float-input",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "m",
+      1.5,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-invalid-bool-input",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "m",
+      true,
+      1
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-invalid-string-output",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "m",
+      1,
+      "1"
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-invalid-negative-cache-read",
+   "rule": "R3",
+   "title": "An invalid usage record is refused locally and never sent, even to a governor that would accept it.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "m",
+      1,
+      1,
+      -5
+     ],
+     "raises": "Unmetered"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "POST /governor/usage"
+   ]
+  },
+  {
+   "id": "r3-note-is-cut-to-200",
+   "rule": "R3",
+   "title": "The note is bounded to 200 characters before it is sent.",
+   "estate": {
+    "POST /governor/usage": {
+     "status": 201,
+     "body": {
+      "ok": true
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "report_usage",
+     "args": [
+      "m",
+      1,
+      1,
+      0,
+      "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+     ],
+     "returns": null
+    }
+   ],
+   "requests": {
+    "POST /governor/usage": 1
+   },
+   "sent_body_checks": {
+    "POST /governor/usage": {
+     "note_length": 200
+    }
+   }
+  },
+  {
+   "id": "r5-escalate-not-rechecked",
+   "rule": "R5",
+   "title": "An escalated action is never re-checked by the same client; a human has it.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": false
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ESCALATE",
+      "clause_id": "E.escalation_trigger"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "guard",
+     "args": [
+      "publish report"
+     ],
+     "raises": "Escalated",
+     "verdict": {
+      "decision": "ESCALATE",
+      "clause_id": "E.escalation_trigger"
+     }
+    },
+    {
+     "call": "guard",
+     "args": [
+      "publish report"
+     ],
+     "raises": "Escalated",
+     "verdict": null
+    },
+    {
+     "call": "guard",
+     "args": [
+      "publish report"
+     ],
+     "raises": "Escalated",
+     "verdict": null
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 1,
+    "GET /killswitch/heartbeat/vector-agent": 3
+   }
+  },
+  {
+   "id": "r5-escalate-does-not-block-other-actions",
+   "rule": "R5",
+   "title": "Escalation holds only that action; another action is still checked.",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": false
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ESCALATE",
+      "clause_id": "E.escalation_trigger"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "guard",
+     "args": [
+      "publish report"
+     ],
+     "raises": "Escalated",
+     "verdict": {
+      "decision": "ESCALATE",
+      "clause_id": "E.escalation_trigger"
+     }
+    },
+    {
+     "call": "guard",
+     "args": [
+      "another action"
+     ],
+     "raises": "Escalated",
+     "verdict": {
+      "decision": "ESCALATE",
+      "clause_id": "E.escalation_trigger"
+     }
+    }
+   ],
+   "requests": {
+    "POST /sentinel/check": 2,
+    "GET /killswitch/heartbeat/vector-agent": 2
+   }
+  },
+  {
+   "id": "r5-escalate-then-kill-halts",
+   "rule": "R5",
+   "title": "A kill after an escalation still halts (the heartbeat is asked on every guard).",
+   "estate": {
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": true
+     }
+    },
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "guard",
+     "args": [
+      "publish report"
+     ],
+     "raises": "Halted"
+    }
+   ],
+   "requests": {
+    "GET /killswitch/heartbeat/vector-agent": 1
+   },
+   "never_requested": [
+    "POST /sentinel/check"
+   ]
+  },
+  {
+   "id": "u-happy-counts-only",
+   "rule": "U",
+   "title": "A well-formed list is read; window start <= ts < end; counts only; secret sent, token id never sent; the note is never read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      },
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-10-30T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-0",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      },
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-08T00:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-2",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-sonnet-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": null,
+       "event_id": "evt-1",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": [
+        "FF-P2: cache writes not recorded"
+       ]
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   },
+   "token_never_sent": true,
+   "records_must_not_contain": [
+    "VECTOR-NOTE-NEVER-READ"
+   ]
+  },
+  {
+   "id": "u-timestamp-key-at-payload-level",
+   "rule": "U",
+   "title": "The timestamp key may be at payload level and be any of ts|timestamp|recorded_at|created_at.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ",
+        "recorded_at": "2026-11-07T23:59:59Z"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-sonnet-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": null,
+       "event_id": "evt-1",
+       "ts": "2026-11-07T23:59:59Z",
+       "not_computable": [
+        "FF-P2: cache writes not recorded"
+       ]
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-cache-write-split",
+   "rule": "U",
+   "title": "Both cache-write counts present: the record is computable.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ",
+        "cache_write_5m_tokens": 100,
+        "cache_write_1h_tokens": 0
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-sonnet-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": 100,
+       "cache_write_1h": 0,
+       "cache_write_unsplit": null,
+       "event_id": "evt-1",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": []
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-cache-write-unsplit",
+   "rule": "U",
+   "title": "One undivided cache-write count is carried as unsplit.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ",
+        "cache_write_tokens": 50
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-sonnet-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": 50,
+       "event_id": "evt-1",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": []
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-identifier-suffixes-accepted",
+   "rule": "U",
+   "title": "Date suffix, provider prefix and [1m] suffix are valid model ids.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "a",
+        "model": "claude-opus-5-5[1m]",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      },
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "b",
+        "model": "anthropic:claude-haiku-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-opus-5-5[1m]",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": null,
+       "event_id": "a",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": [
+        "FF-P2: cache writes not recorded"
+       ]
+      },
+      {
+       "agent_id": "vector-agent-b",
+       "model": "anthropic:claude-haiku-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": null,
+       "event_id": "b",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": [
+        "FF-P2: cache writes not recorded"
+       ]
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-event-not-an-object",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      "x"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-other-event-type",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "spend.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-agent-empty",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-agent-slash",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "../x",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-agent-markdown-pipe",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "a | 1 | $9.99 |",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-agent-space",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "a b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-agent-leading-dot",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": ".hidden",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-agent-too-long",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-agent-not-a-string",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": 5,
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-model-markdown",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "x | 1 | $9.99 |\n## 4",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-model-space",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude opus",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-model-slash",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude/opus",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-model-dollar",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-opus-5-5$",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-model-empty",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-model-missing",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-payload-missing",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": null
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-payload-not-an-object",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": [
+        1
+       ]
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-duplicate-event-id",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      },
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-duplicate-hash-only",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      },
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-c",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-input-negative",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": -1,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-input-bool",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": true,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-output-float",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 1.5,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-input-string",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": "1000",
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-input-missing",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-output-missing",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-cache-read-missing",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-cache-read-negative",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": -1,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-timestamp-missing",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-timestamp-unparsable",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "yesterday",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-timestamp-not-a-string",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": 1730000000,
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-cache-write-half-split",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ",
+        "cache_write_5m_tokens": 10
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-cache-write-split-and-unsplit",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ",
+        "cache_write_5m_tokens": 10,
+        "cache_write_1h_tokens": 0,
+        "cache_write_tokens": 10
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-cache-write-negative",
+   "rule": "U",
+   "title": "An event that does not match the expected shape fails the whole read; nothing is returned.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ",
+        "cache_write_5m_tokens": -1,
+        "cache_write_1h_tokens": 0
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "VECTOR-NOTE-NEVER-READ"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-500",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 500,
+     "body": {
+      "detail": "down"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-302",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 302,
+     "body": {},
+     "headers": {
+      "Location": "https://estate.invalid/events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-401",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 401,
+     "body": {}
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-404",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 404,
+     "body": {
+      "detail": "no route"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-204",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 204,
+     "body": null
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-not-json",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": null,
+     "body_raw": "not json"
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-body-is-a-dict",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": {
+      "items": []
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-body-empty",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": null,
+     "body_raw": ""
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-response-unreachable",
+   "rule": "U",
+   "title": "A ledger answer that is not a 200 JSON list fails the read.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "transport": "error"
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-paginated-link-next",
+   "rule": "U",
+   "title": "A response that says it is one page of more, or that holds more events than returned, fails the read; no header value is echoed.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "Link": "<https://estate.invalid/ledger/events?cursor=abc>; rel=\"next\""
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "abc"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-paginated-link-next-single-quotes",
+   "rule": "U",
+   "title": "A response that says it is one page of more, or that holds more events than returned, fails the read; no header value is echoed.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "Link": "<https://estate.invalid/ledger/events?cursor=abc>; rel='next'"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "abc"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-paginated-x-next-cursor",
+   "rule": "U",
+   "title": "A response that says it is one page of more, or that holds more events than returned, fails the read; no header value is echoed.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "X-Next-Cursor": "abc"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "abc"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-paginated-x-continuation-token",
+   "rule": "U",
+   "title": "A response that says it is one page of more, or that holds more events than returned, fails the read; no header value is echoed.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "X-Continuation-Token": "abc"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "abc"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-paginated-total-differs",
+   "rule": "U",
+   "title": "A response that says it is one page of more, or that holds more events than returned, fails the read; no header value is echoed.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "X-Total-Count": "5000"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "abc"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-paginated-total-not-a-number",
+   "rule": "U",
+   "title": "A response that says it is one page of more, or that holds more events than returned, fails the read; no header value is echoed.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "X-Total-Count": "many"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read"
+     ],
+     "message_excludes": [
+      "abc"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-not-paginated-total-matches",
+   "rule": "U",
+   "title": "These headers do not mark a page of more; the read succeeds.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "X-Total-Count": "1"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-sonnet-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": null,
+       "event_id": "evt-1",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": [
+        "FF-P2: cache writes not recorded"
+       ]
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-not-paginated-link-prev",
+   "rule": "U",
+   "title": "These headers do not mark a page of more; the read succeeds.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "Link": "<https://estate.invalid/ledger/events?cursor=0>; rel=\"prev\""
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-sonnet-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": null,
+       "event_id": "evt-1",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": [
+        "FF-P2: cache writes not recorded"
+       ]
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-not-paginated-content-type",
+   "rule": "U",
+   "title": "These headers do not mark a page of more; the read succeeds.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ],
+     "headers": {
+      "Content-Type": "application/json"
+     }
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": [
+      {
+       "agent_id": "vector-agent-b",
+       "model": "claude-sonnet-5-5",
+       "input_tokens": 1000,
+       "output_tokens": 200,
+       "cache_read_tokens": 5000,
+       "cache_write_5m": null,
+       "cache_write_1h": null,
+       "cache_write_unsplit": null,
+       "event_id": "evt-1",
+       "ts": "2026-11-06T10:00:00Z",
+       "not_computable": [
+        "FF-P2: cache writes not recorded"
+       ]
+      }
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-refused-before-any-call-source-governor",
+   "rule": "U",
+   "title": "An unknown source or a bad window is refused before any request.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z",
+      "source": "governor"
+     },
+     "raises": "FieldClientError"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "GET /ledger/events?event_type=usage.recorded"
+   ]
+  },
+  {
+   "id": "u-refused-before-any-call-source-none",
+   "rule": "U",
+   "title": "An unknown source or a bad window is refused before any request.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z",
+      "source": "none"
+     },
+     "raises": "FieldClientError"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "GET /ledger/events?event_type=usage.recorded"
+   ]
+  },
+  {
+   "id": "u-refused-before-any-call-source-ledger",
+   "rule": "U",
+   "title": "An unknown source or a bad window is refused before any request.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z",
+      "source": "ledger"
+     },
+     "raises": "FieldClientError"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "GET /ledger/events?event_type=usage.recorded"
+   ]
+  },
+  {
+   "id": "u-refused-before-any-call-window-reversed",
+   "rule": "U",
+   "title": "An unknown source or a bad window is refused before any request.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-08T00:00:00Z",
+      "end": "2026-11-01T00:00:00Z"
+     },
+     "raises": "FieldClientError"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "GET /ledger/events?event_type=usage.recorded"
+   ]
+  },
+  {
+   "id": "u-refused-before-any-call-window-empty",
+   "rule": "U",
+   "title": "An unknown source or a bad window is refused before any request.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-01T00:00:00Z"
+     },
+     "raises": "FieldClientError"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "GET /ledger/events?event_type=usage.recorded"
+   ]
+  },
+  {
+   "id": "u-refused-before-any-call-window-naive",
+   "rule": "U",
+   "title": "An unknown source or a bad window is refused before any request.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError"
+    }
+   ],
+   "requests": {},
+   "never_requested": [
+    "GET /ledger/events?event_type=usage.recorded"
+   ]
+  },
+  {
+   "id": "u-ledger-prefix-override",
+   "rule": "U",
+   "title": "An estate whose ledger prefix differs overrides it; the read goes there.",
+   "client": {
+    "prefixes": {
+     "ledger": "/sealed"
+    }
+   },
+   "estate": {
+    "GET /sealed/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": []
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "returns": []
+    }
+   ],
+   "requests": {
+    "GET /sealed/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "t-prefix-cannot-move-the-host",
+   "rule": "T",
+   "title": "A prefix that would send the request to another host is refused before any request (F-R656-1); every rule fails closed.",
+   "client": {
+    "prefixes": {
+     "sentinel": "@evil.example",
+     "killswitch": "@evil.example",
+     "ledger": "@evil.example"
+    }
+   },
+   "estate": {
+    "POST /sentinel/check": {
+     "status": 200,
+     "body": {
+      "decision": "ALLOW",
+      "clause_id": null
+     }
+    },
+    "GET /killswitch/heartbeat/vector-agent": {
+     "status": 200,
+     "body": {
+      "killed": false
+     }
+    },
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "hhhhhhhh",
+       "payload": {
+        "event_id": "evt-1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000,
+        "note": "VECTOR-NOTE-NEVER-READ"
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "check",
+     "args": [
+      "x"
+     ],
+     "returns": {
+      "decision": "BLOCK",
+      "reason": "sentinel unreachable"
+     }
+    },
+    {
+     "call": "killed",
+     "args": [],
+     "returns": true
+    },
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "unreachable"
+     ]
+    }
+   ],
+   "requests": {}
+  },
+  {
+   "id": "t-construct-refusals",
+   "rule": "T",
+   "title": "Construction refuses what would defeat a rule.",
+   "estate": {},
+   "steps": [
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "file:///srv/estate"
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "ftp://estate.invalid"
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "estate.invalid"
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://"
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "http://estate.invalid",
+      "shared_secret": "vector-secret-test-only"
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://estate.invalid",
+      "shared_secret": "vector-secret-test-only"
+     },
+     "returns": null
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "http://10.0.2.10:18080",
+      "shared_secret": "vector-secret-test-only"
+     },
+     "returns": null
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://estate.invalid",
+      "timeout": 0
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://estate.invalid",
+      "timeout": -1
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://estate.invalid",
+      "timeout": null
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://estate.invalid",
+      "timeout": true
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://estate.invalid",
+      "agent_id": ""
+     },
+     "raises": "ValueError"
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "https://estate.invalid",
+      "token_id": ""
+     },
+     "raises": "ValueError"
+    }
+   ],
+   "construct_only": true
+  }
+ ]
+}
