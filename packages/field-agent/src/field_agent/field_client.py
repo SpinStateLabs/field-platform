@@ -27,8 +27,11 @@ the GB10 and Fly estates; override with ``prefixes`` if an estate differs.
 Whole-call deadline (C-W7-09 fix round, red-team F6): every call, not only ``estate_usage``, ends by ``deadline`` seconds
 (default: the ``timeout``), however the reply arrives; ``timeout`` alone is a per-socket wait and a server that sends a
 byte at a time never trips it. A call past its deadline is the same failure as an unreachable estate (BLOCK, killed,
-Unmetered, FieldClientError). The call runs in a daemon thread that is abandoned at the deadline, its socket shut
-(best effort); the caller never waits on it.
+Unmetered, FieldClientError). The call runs in a daemon thread that is abandoned at the deadline; the default opener hands
+every socket its connections create to the call, so the deadline shuts the socket even before any header has been read
+(second fix round, F6b). An injected opener is called as given: only a reply it has already returned can be aborted, so a
+custom opener that hangs before it returns leaves its thread to its own timeout (residual). A `deadline` or `timeout`
+above `threading.TIMEOUT_MAX` is refused at construction (F6a).
 
 Hardening: redirects are never followed (a 3xx is a failure); any transport or parse
 error is a failure; an action that was escalated once is not re-checked by the same
@@ -214,7 +217,7 @@ class UsageRecord:
 
     @property
     def not_computable(self) -> tuple[str, ...]:
-        out = ("FF-P2: cache reads not recorded",) if self.cache_read_not_computable else ()
+        out = ("ADR-0180 P7a: cache reads not recorded",) if self.cache_read_not_computable else ()
         return out + (("FF-P2: cache writes not recorded",) if self.ff_p2 else ())
 
 
@@ -231,13 +234,14 @@ class FieldClient:
             raise ValueError("base_url must be an http:// or https:// URL with a host")
         if shared_secret and u.scheme != "https" and not _private_host(u.hostname):
             raise ValueError("the shared secret is only sent over https (or http to a loopback/private address)")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
-            # None means "no timeout" to urllib (a stalled peer would block check() and killed() for ever); NaN and inf the same
-            raise ValueError("timeout must be a finite number of seconds greater than 0")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= threading.TIMEOUT_MAX:
+            # None means "no timeout" to urllib (a stalled peer would block check() and killed() for ever); NaN and inf the
+            # same; above threading.TIMEOUT_MAX (the platform's longest wait) a join would raise OverflowError (F6a)
+            raise ValueError("timeout must be a finite number of seconds greater than 0 and at most threading.TIMEOUT_MAX")
         if deadline is None:
             deadline = timeout   # no new number: a call may take no longer in total than one socket wait (red-team F6)
-        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not 0 < deadline < float("inf"):
-            raise ValueError("deadline must be a finite number of seconds greater than 0")
+        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not 0 < deadline <= threading.TIMEOUT_MAX:
+            raise ValueError("deadline must be a finite number of seconds greater than 0 and at most threading.TIMEOUT_MAX")
         self.base_url = base_url.rstrip("/")
         self.deadline = deadline
         self.agent_id = agent_id
@@ -276,10 +280,15 @@ class FieldClient:
             raise _Unreachable(service)
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         box: dict = {}
+        sink = _SocketSink()
+        # The default opener is rebuilt per call with connection classes that hand every socket they create to `sink`, so
+        # the deadline can shut a socket that exists before any header has been read (F6b). An injected opener is called
+        # as given (the tests inject scripted ones): only a reply it has already returned can be aborted.
+        opener = _capturing_opener(sink) if self._open is NO_REDIRECT else self._open
 
         def work():
             try:
-                with self._open(req, timeout=self.timeout) as resp:
+                with opener(req, timeout=self.timeout) as resp:
                     box["resp"] = resp
                     status, raw = status_of(resp), resp.read(max_bytes + 1)
                     box["out"] = (status, raw, _headers(resp))
@@ -296,8 +305,14 @@ class FieldClient:
             t.start()
         except RuntimeError:
             raise _Unreachable(service) from None
-        t.join(self.deadline)
-        if t.is_alive():  # the deadline: abandon the call; close its socket if there is one so the thread ends
+        try:
+            t.join(self.deadline)
+        except (OverflowError, ValueError, TypeError):  # a deadline the platform cannot wait for: fail closed (F6a)
+            sink.abort()
+            _abort(box.get("resp"))
+            raise _Unreachable(service) from None
+        if t.is_alive():  # the deadline: abandon the call; shut its socket(s) so the thread ends (F6b)
+            sink.abort()
             _abort(box.get("resp"))
             raise _Unreachable(service)
         if box.get("failed") or "out" not in box:
@@ -379,7 +394,8 @@ class FieldClient:
         before any parse), a call that outlives the client's `deadline`, any event that is not a dict of the shape above, an agent_id or payload.model that is
         not an identifier, a count that is not an integer in 0..MAX_COUNT (a present `cache_read_tokens` included), a missing or
         out-of-range timestamp, an event of another type (the
-        server ignored the filter), a repeated event (same hash or same event_id), a reply over MAX_LEDGER_BYTES, or more
+        server ignored the filter), a hash or payload.event_id that is not a non-empty string without surrounding whitespace, a repeated event (same hash
+        or same event_id, compared exactly), a reply over MAX_LEDGER_BYTES, or more
         than MAX_EVENTS -> FieldClientError, and nothing is returned: partial data is never presented as the
         estate's usage. Only the shared secret travels (x-field-auth); the token id is never sent or named. The
         governor `note` is free text and is never read into a record. Error texts carry positions and field names,
@@ -420,14 +436,13 @@ class FieldClient:
             for i, ev in enumerate(body):
                 rec = _usage_record(ev, i)
                 # A repeat of the ledger hash OR of the governor's event id is a replay, retry or overlap (F4a).
-                h = ev.get("hash") if isinstance(ev.get("hash"), str) else None
-                e = ev["payload"].get("event_id") if isinstance(ev["payload"].get("event_id"), str) else None
-                if (h is not None and h in seen_hash) or (e is not None and e in seen_id):
+                # Both are non-empty exact strings here (_usage_record refused anything else), compared exactly: no case
+                # folding ("e1" and "E1" are two ids; ledger hashes and uuid4 ids are generated lower-case, never folded).
+                h, e = ev["hash"], ev["payload"]["event_id"]
+                if h in seen_hash or e in seen_id:
                     raise FieldClientError(f"event {i}: duplicate event hash or event_id: estate usage not read")
-                if h is not None:
-                    seen_hash.add(h)
-                if e is not None:
-                    seen_id.add(e)
+                seen_hash.add(h)
+                seen_id.add(e)
                 if start <= rec.ts < end:
                     out.append(rec)
         except (ValueError, OverflowError):  # belt and braces: nothing a body does may escape as another exception type
@@ -484,6 +499,11 @@ def _usage_record(ev, i: int) -> UsageRecord:
     model = p.get("model")
     if not isinstance(model, str) or not _MODEL.fullmatch(model):
         raise FieldClientError(f"{where}: payload.model is not a model id: estate usage not read")
+    # F4a: the two keys the duplicate check rests on must be present and exact: a non-string (an int id), an empty one or one
+    # with leading/trailing whitespace could be compared as different from the same id and slip a replay through.
+    for name, val in (("hash", ev.get("hash")), ("payload.event_id", p.get("event_id"))):
+        if not isinstance(val, str) or not val or val != val.strip():
+            raise FieldClientError(f"{where}: {name} is not a non-empty string without surrounding whitespace: estate usage not read")
     ts = None
     for k in _TS_KEYS:
         ts = _parse_ts(ev.get(k)) or _parse_ts(p.get(k))
@@ -498,7 +518,7 @@ def _usage_record(ev, i: int) -> UsageRecord:
     unsplit = _count(p, "cache_write_tokens", where, required=False)
     if unsplit is not None and cw5 is not None:
         raise FieldClientError(f"{where}: cache_write_tokens and the 5m/1h split cannot both be present: estate usage not read")
-    eid = p.get("event_id") if isinstance(p.get("event_id"), str) else (ev.get("hash") if isinstance(ev.get("hash"), str) else None)
+    eid = p["event_id"]
     return UsageRecord(agent, model, ts, _count(p, "input_tokens", where), _count(p, "output_tokens", where),
                        _count(p, "cache_read_tokens", where, required=False), cw5, cw1, unsplit,
                        eid[:128] if eid and eid.isprintable() else None)
@@ -511,6 +531,80 @@ def _headers(resp) -> list[tuple[str, str]]:
         return [(str(k).lower(), str(v)) for k, v in h.items()] if h is not None else []
     except (AttributeError, TypeError):
         return []
+
+
+class _SocketSink:
+    """Every socket a call's connection creates, so the deadline can shut one that no response owns yet (F6b). After
+    `abort()` a socket that arrives late (a connect that completes past the deadline) is shut on arrival."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._socks: list = []
+        self._aborted = False
+
+    def add(self, sock):
+        with self._lock:
+            if not self._aborted:
+                self._socks.append(sock)
+                return sock
+        _shut(sock)
+        raise OSError("call abandoned at its deadline")
+
+    def abort(self) -> None:
+        with self._lock:
+            self._aborted = True
+            socks, self._socks = self._socks, []
+        for s in socks:
+            _shut(s)
+
+
+def _shut(sock) -> None:
+    for fn in (lambda: sock.shutdown(2), sock.close):
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - best effort; a socket already closed or detached is fine
+            pass
+
+
+def _capturing(conn_class, sink: _SocketSink):
+    """A subclass of an http.client connection class that reports its raw TCP socket as soon as it is created, and the
+    TLS-wrapped socket once it replaces it. It changes nothing else: same context, same verification, same arguments."""
+
+    class _Capturing(conn_class):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            create = self._create_connection
+            self._create_connection = lambda *ca, **ck: sink.add(create(*ca, **ck))
+
+        def connect(self):
+            super().connect()
+            sink.add(self.sock)
+
+    return _Capturing
+
+
+class _CapturingHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, sink: _SocketSink):
+        super().__init__()
+        self._sink = sink
+
+    def do_open(self, http_class, req, **kw):
+        return super().do_open(_capturing(http_class, self._sink), req, **kw)
+
+
+class _CapturingHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, sink: _SocketSink):
+        super().__init__()                    # context=None: the stock default context, with certificate verification
+        self._sink = sink
+
+    def do_open(self, http_class, req, **kw):
+        return super().do_open(_capturing(http_class, self._sink), req, **kw)
+
+
+def _capturing_opener(sink: _SocketSink):
+    """`NO_REDIRECT` (no proxy, no redirect, stock HTTP and HTTPS handlers) plus socket capture."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
+                                       _CapturingHTTPHandler(sink), _CapturingHTTPSHandler(sink)).open
 
 
 def _abort(resp) -> None:

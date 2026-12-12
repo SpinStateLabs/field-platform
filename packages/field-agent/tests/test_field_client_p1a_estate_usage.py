@@ -30,7 +30,7 @@ START, END = datetime(2026, 11, 1, tzinfo=timezone.utc), datetime(2026, 11, 8, t
 
 def _event(i=0, **kw):
     ev = {"event_type": "usage.recorded", "agent_id": "agent-1", "ts": "2026-11-06T10:00:00Z", "hash": f"h{i}",
-          "payload": {"model": "claude-sonnet-5-5", "input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}}
+          "payload": {"event_id": f"e{i}", "model": "claude-sonnet-5-5", "input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}}
     ev.update(kw)
     return ev
 

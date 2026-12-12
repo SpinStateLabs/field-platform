@@ -219,7 +219,7 @@ def test_p7a_an_absent_cache_read_count_is_none_and_flagged_not_a_zero():
     del ev["payload"]["cache_read_tokens"]
     r, = _client([ev]).estate_usage(START, END)
     assert r.cache_read_tokens is None and r.cache_read_not_computable
-    assert r.not_computable == ("FF-P2: cache reads not recorded", "FF-P2: cache writes not recorded")
+    assert r.not_computable == ("ADR-0180 P7a: cache reads not recorded", "FF-P2: cache writes not recorded")
     r0, = _client([_event(1)]).estate_usage(START, END)
     assert r0.cache_read_tokens == 0 and not r0.cache_read_not_computable        # a present zero is a zero
     assert r0.not_computable == ("FF-P2: cache writes not recorded",)

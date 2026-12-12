@@ -373,7 +373,7 @@ def test_contract_estate_usage_against_the_real_ledger_reads_with_cache_counts_n
     assert [(r.agent_id, r.model, r.input_tokens, r.output_tokens, r.cache_read_tokens) for r in recs] ==         [(AGENT_ID, "claude-haiku-4-5", 1000, 200, None)]
     r = recs[0]
     assert r.cache_read_not_computable and r.ff_p2
-    assert r.not_computable == ("FF-P2: cache reads not recorded", "FF-P2: cache writes not recorded")
+    assert r.not_computable == ("ADR-0180 P7a: cache reads not recorded", "FF-P2: cache writes not recorded")
     assert "contract note" not in repr(recs)
     assert c.estate_usage(now - timedelta(hours=3), now - timedelta(hours=2)) == []
     assert ("GET", "/ledger/events") in estate.seen
