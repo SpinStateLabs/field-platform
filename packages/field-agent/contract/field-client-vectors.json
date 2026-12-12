@@ -1,5 +1,5 @@
 {
- "version": 3,
+ "version": 4,
  "format": "field-agent FieldClient vectors; the runner is packages/field-agent/tests/test_field_client_vectors.py Version 2 format additions are listed under changes.",
  "test_only": "Every identifier, secret, token, URL and number in this file is made up for these vectors and is not a production, estate or operator value. The host name uses the reserved .invalid top-level domain.",
  "limits": {
@@ -6607,6 +6607,313 @@
    }
   },
   {
+   "id": "u-bad-event-event-id-zero-width-space",
+   "rule": "U",
+   "title": "F4a (v4): an event_id holding a zero-width space (a format character that looks like nothing) is invalid; the read fails.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h1",
+       "payload": {
+        "event_id": "e\u200b1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read",
+      "payload.event_id"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-event-id-nul",
+   "rule": "U",
+   "title": "F4a (v4): an event_id holding a NUL character is invalid; the read fails.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h1",
+       "payload": {
+        "event_id": "e\u00001",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read",
+      "payload.event_id"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-event-id-only-zero-width-space",
+   "rule": "U",
+   "title": "F4a (v4): an event_id made only of a zero-width space is invalid; the read fails.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h1",
+       "payload": {
+        "event_id": "\u200b",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read",
+      "payload.event_id"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-event-id-only-nul",
+   "rule": "U",
+   "title": "F4a (v4): an event_id made only of a NUL character is invalid; the read fails.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h1",
+       "payload": {
+        "event_id": "\u0000",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read",
+      "payload.event_id"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-hash-zero-width-space",
+   "rule": "U",
+   "title": "F4a (v4): a hash holding a zero-width space is invalid; the read fails.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h\u200b1",
+       "payload": {
+        "event_id": "e1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read",
+      "hash"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-hash-nul",
+   "rule": "U",
+   "title": "F4a (v4): a hash holding a NUL character is invalid; the read fails.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h\u00001",
+       "payload": {
+        "event_id": "e1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read",
+      "hash"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
+   "id": "u-bad-event-event-id-differs-only-by-zero-width-space",
+   "rule": "U",
+   "title": "F4a (v4): \"e1\" then \"e1\" with a zero-width space inside is invalid (never counted as a different id); the read fails.",
+   "estate": {
+    "GET /ledger/events?event_type=usage.recorded": {
+     "status": 200,
+     "body": [
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h1",
+       "payload": {
+        "event_id": "e1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      },
+      {
+       "event_type": "usage.recorded",
+       "agent_id": "vector-agent-b",
+       "ts": "2026-11-06T10:00:00Z",
+       "hash": "h2",
+       "payload": {
+        "event_id": "e\u200b1",
+        "model": "claude-sonnet-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_tokens": 5000
+       }
+      }
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "estate_usage",
+     "args": {
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-11-08T00:00:00Z"
+     },
+     "raises": "FieldClientError",
+     "message_contains": [
+      "estate usage not read",
+      "payload.event_id"
+     ]
+    }
+   ],
+   "requests": {
+    "GET /ledger/events?event_type=usage.recorded": 1
+   }
+  },
+  {
    "id": "u-event-id-case-variants-are-distinct",
    "rule": "U",
    "title": "F4a-gap (v3): \"e1\" and \"E1\" are two different ids, compared exactly (uuid4 ids are generated lower-case; nothing is case-folded), so both are read; the same holds for hashes \"h1\" and \"H1\".",
@@ -7636,6 +7943,7 @@
  ],
  "changes": {
   "2": "ADR-0180 P5 format change, C-W7-09 fix round. Limits gain max_ledger_bytes, max_events, max_structure, max_count. An estate answer's headers may be a list of [name, value] pairs, so a header can repeat. A body may be given as body_repeat {item, count} (count may be max_events+N or max_structure+N). A reply may carry drip {interval} (a byte per interval seconds). A client may carry deadline (whole-call seconds). A step may carry within_seconds. Behaviour the vectors now hold: absent cache_read_tokens is not computable, not a failure (P7a); a repeated Link or X-Total-Count header, a rel list that holds next, a repeated event_id or hash, a repeated JSON key, a count above max_count, a body of more than max_structure values, a reply that outlives the deadline, and a timestamp that overflows all fail closed. Version 1 consumers: replay version 2 once your copy has moved (ADR-0179 S9).",
-  "3": "C-W7-09 second fix round (red-team re-review). No new field names. Behaviour the vectors now hold: payload.event_id and hash are required and must be non-empty strings without leading or trailing whitespace (an int, empty, missing or padded one makes the event invalid and the read fails, F4a-gap); both are compared exactly, never case-folded, so \"e1\" and \"E1\" are two ids and both are read; a deadline or timeout above threading.TIMEOUT_MAX is refused at construction (F6a); the not_computable text for a missing cache-read count is \"ADR-0180 P7a: cache reads not recorded\" (was \"FF-P2: ...\", the same label as the cache-write text). An event that carried no event_id (the old fallback to the hash) now fails the read: the real spend-governor always writes one (uuid4). Version 2 consumers: replay version 3 once your copy has moved (ADR-0179 S9)."
+  "3": "C-W7-09 second fix round (red-team re-review). No new field names. Behaviour the vectors now hold: payload.event_id and hash are required and must be non-empty strings without leading or trailing whitespace (an int, empty, missing or padded one makes the event invalid and the read fails, F4a-gap); both are compared exactly, never case-folded, so \"e1\" and \"E1\" are two ids and both are read; a deadline or timeout above threading.TIMEOUT_MAX is refused at construction (F6a); the not_computable text for a missing cache-read count is \"ADR-0180 P7a: cache reads not recorded\" (was \"FF-P2: ...\", the same label as the cache-write text). An event that carried no event_id (the old fallback to the hash) now fails the read: the real spend-governor always writes one (uuid4). Version 2 consumers: replay version 3 once your copy has moved (ADR-0179 S9).",
+  "4": "C-W7-09 third fix round (red-team re-review). No new field names. Behaviour the vectors now hold: a hash or payload.event_id must be a non-empty string of printable characters with no whitespace: a zero-width space or other format character, a NUL or other control character, a separator, a non-ASCII or inner space makes the event invalid and the read fails (F4a); the case-exact comparison is unchanged (\"e1\" and \"E1\" are two ids). Version 3 consumers: replay version 4 once your copy has moved (ADR-0179 S9)."
  }
 }

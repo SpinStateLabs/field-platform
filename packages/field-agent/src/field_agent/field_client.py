@@ -28,10 +28,13 @@ Whole-call deadline (C-W7-09 fix round, red-team F6): every call, not only ``est
 (default: the ``timeout``), however the reply arrives; ``timeout`` alone is a per-socket wait and a server that sends a
 byte at a time never trips it. A call past its deadline is the same failure as an unreachable estate (BLOCK, killed,
 Unmetered, FieldClientError). The call runs in a daemon thread that is abandoned at the deadline; the default opener hands
-every socket its connections create to the call, so the deadline shuts the socket even before any header has been read
-(second fix round, F6b). An injected opener is called as given: only a reply it has already returned can be aborted, so a
+every socket its connections create to the call (a TLS socket is registered before its handshake runs), so the deadline
+shuts the connection and closes its descriptor even before any header has been read or while a TLS handshake is stalled
+(second and third fix rounds, F6b; on Windows a `shutdown` alone does not wake a silent peer's wait, so the descriptor is
+closed as well, and that holds with and without TLS). An injected opener is called as given: only a reply it has already returned can be aborted, so a
 custom opener that hangs before it returns leaves its thread to its own timeout (residual). A `deadline` or `timeout`
-above `threading.TIMEOUT_MAX` is refused at construction (F6a).
+above `threading.TIMEOUT_MAX` is refused at construction (F6a); both are also checked on every call, so one reassigned
+afterwards to None, NaN, zero, a negative, a bool or a too-long value is an unreachable estate, never an unbounded wait.
 
 Hardening: redirects are never followed (a 3xx is a failure); any transport or parse
 error is a failure; an action that was escalated once is not re-checked by the same
@@ -278,6 +281,12 @@ class FieldClient:
             same = False
         if not same:
             raise _Unreachable(service)
+        # `deadline` and `timeout` are public attributes and can be reassigned after construction: validate on every use, so a
+        # None, NaN, bool, zero, negative or over-long value is the same failure as an unreachable estate (a join(None) would
+        # wait for ever).
+        for wait in (self.deadline, self.timeout):
+            if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= threading.TIMEOUT_MAX:
+                raise _Unreachable(service)
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         box: dict = {}
         sink = _SocketSink()
@@ -394,7 +403,8 @@ class FieldClient:
         before any parse), a call that outlives the client's `deadline`, any event that is not a dict of the shape above, an agent_id or payload.model that is
         not an identifier, a count that is not an integer in 0..MAX_COUNT (a present `cache_read_tokens` included), a missing or
         out-of-range timestamp, an event of another type (the
-        server ignored the filter), a hash or payload.event_id that is not a non-empty string without surrounding whitespace, a repeated event (same hash
+        server ignored the filter), a hash or payload.event_id that is not a non-empty string of printable characters without whitespace (a control, format, zero-width or other
+        space character refused), a repeated event (same hash
         or same event_id, compared exactly), a reply over MAX_LEDGER_BYTES, or more
         than MAX_EVENTS -> FieldClientError, and nothing is returned: partial data is never presented as the
         estate's usage. Only the shared secret travels (x-field-auth); the token id is never sent or named. The
@@ -484,6 +494,15 @@ def _count(d: dict, key: str, where: str, required: bool = True) -> int | None:
     return v
 
 
+def _clean_id(val) -> bool:
+    """A ledger hash or governor event id the duplicate check may rest on (F4a, round 3): a non-empty str of printable
+    characters and no whitespace. `str.isprintable()` is false for every control (Cc), format (Cf, e.g. a zero-width
+    space), line/paragraph separator (Zl, Zp), non-ASCII space (Zs) and unassigned, private-use or surrogate code point;
+    an ASCII space is printable to it, so whitespace is refused separately. Anything else could look like another id on
+    screen while comparing as different, or be dropped from a record while the duplicate check still counted it."""
+    return isinstance(val, str) and bool(val) and val.isprintable() and not any(c.isspace() for c in val)
+
+
 def _usage_record(ev, i: int) -> UsageRecord:
     where = f"event {i}"
     if not isinstance(ev, dict):
@@ -502,8 +521,8 @@ def _usage_record(ev, i: int) -> UsageRecord:
     # F4a: the two keys the duplicate check rests on must be present and exact: a non-string (an int id), an empty one or one
     # with leading/trailing whitespace could be compared as different from the same id and slip a replay through.
     for name, val in (("hash", ev.get("hash")), ("payload.event_id", p.get("event_id"))):
-        if not isinstance(val, str) or not val or val != val.strip():
-            raise FieldClientError(f"{where}: {name} is not a non-empty string without surrounding whitespace: estate usage not read")
+        if not _clean_id(val):
+            raise FieldClientError(f"{where}: {name} is not a non-empty string of printable characters without whitespace: estate usage not read")
     ts = None
     for k in _TS_KEYS:
         ts = _parse_ts(ev.get(k)) or _parse_ts(p.get(k))
@@ -521,7 +540,7 @@ def _usage_record(ev, i: int) -> UsageRecord:
     eid = p["event_id"]
     return UsageRecord(agent, model, ts, _count(p, "input_tokens", where), _count(p, "output_tokens", where),
                        _count(p, "cache_read_tokens", where, required=False), cw5, cw1, unsplit,
-                       eid[:128] if eid and eid.isprintable() else None)
+                       eid[:128])
 
 
 def _headers(resp) -> list[tuple[str, str]]:
@@ -559,11 +578,47 @@ class _SocketSink:
 
 
 def _shut(sock) -> None:
-    for fn in (lambda: sock.shutdown(2), sock.close):
+    """Shut the connection, then really close its descriptor, so a thread blocked in it wakes on every platform.
+    `shutdown` wakes a blocked wait on Linux but NOT on Windows (a silent peer keeps it for the whole socket timeout);
+    closing wakes it on Windows, but `socket.close()` is deferred while an `http.client` response holds a `makefile`
+    reader on the socket. So the descriptor is detached from the socket object and closed through a fresh one."""
+    try:
+        sock.shutdown(2)
+    except Exception:  # noqa: BLE001 - best effort; a socket already closed or detached is fine
+        pass
+    try:
+        fd = sock.detach()
+        if fd >= 0:
+            import socket as _socket
+            _socket.socket(fileno=fd).close()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        sock.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class _SinkContext:
+    """An `ssl.SSLContext` stand-in for one connection: `wrap_socket` registers the TLS socket with the call's sink BEFORE
+    the handshake runs, then handshakes. Every other attribute is the real context's (verification is untouched)."""
+
+    def __init__(self, ctx, sink: _SocketSink):
+        self._ctx, self._sink = ctx, sink
+
+    def __getattr__(self, name):
+        return getattr(self._ctx, name)
+
+    def wrap_socket(self, sock, **kw):
+        kw["do_handshake_on_connect"] = False
+        tls = self._ctx.wrap_socket(sock, **kw)
         try:
-            fn()
-        except Exception:  # noqa: BLE001 - best effort; a socket already closed or detached is fine
-            pass
+            self._sink.add(tls)               # raises OSError if the call was already abandoned (and shuts `tls`)
+            tls.do_handshake()
+        except BaseException:
+            _shut(tls)
+            raise
+        return tls
 
 
 def _capturing(conn_class, sink: _SocketSink):
@@ -573,6 +628,12 @@ def _capturing(conn_class, sink: _SocketSink):
     class _Capturing(conn_class):
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
+            if issubclass(conn_class, http.client.HTTPSConnection):
+                # `ctx.wrap_socket` detaches the raw socket it is given, so a socket captured before the wrap can no
+                # longer reach a TLS handshake that is blocked in it (round 3, F6b-tls). The context handed to the stock
+                # connect() therefore wraps with the handshake deferred, reports the wrapped socket, and only then
+                # handshakes: the deadline can shut it mid-handshake. Same context, same verification, same arguments.
+                self._context = _SinkContext(self._context, sink)
             create = self._create_connection
             self._create_connection = lambda *ca, **ck: sink.add(create(*ca, **ck))
 
@@ -610,8 +671,7 @@ def _capturing_opener(sink: _SocketSink):
 def _abort(resp) -> None:
     """Best effort at the deadline: shut the socket of a reply that is still being read so its thread ends."""
     try:
-        sock = resp.fp.raw._sock  # noqa: SLF001 - http.client's own socket; absent on a test double
-        sock.shutdown(2)
+        _shut(resp.fp.raw._sock)  # noqa: SLF001 - http.client's own socket; absent on a test double
     except Exception:  # noqa: BLE001
         pass
     try:

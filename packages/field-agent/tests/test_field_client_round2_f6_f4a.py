@@ -1,7 +1,7 @@
 """Second red-team fix round (C-W7-09): F6a (a deadline above the platform's longest wait), F6b (a call that is
 abandoned at its deadline must not leave its thread and socket behind), F4a-gap (the duplicate check's key types).
 
-The vectors in ``contract/field-client-vectors.json`` (format version 3) hold the F6a construction and F4a cases;
+The vectors in ``contract/field-client-vectors.json`` (format version 4) hold the F6a construction and F4a cases;
 this file holds what a vector cannot express (a header drip, thread counts, a deadline changed after construction).
 """
 from __future__ import annotations
