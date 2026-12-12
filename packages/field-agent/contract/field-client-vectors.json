@@ -4819,7 +4819,15 @@
     {
      "call": "construct",
      "client": {
-      "base_url": "http://10.0.2.10:18080",
+      "base_url": "http://127.0.0.1:18080",
+      "shared_secret": "vector-secret-test-only"
+     },
+     "returns": null
+    },
+    {
+     "call": "construct",
+     "client": {
+      "base_url": "http://localhost:18080",
       "shared_secret": "vector-secret-test-only"
      },
      "returns": null

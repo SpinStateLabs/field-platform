@@ -56,7 +56,7 @@ def test_the_file_carries_no_estate_app_host_or_path_names():
                            r"[A-Za-z]:\\|/Users/|/home/|bearer |sk-[A-Za-z0-9]|ghp_", re.I)
     assert forbidden.findall(text) == []
     hosts = set(re.findall(r"https?://([A-Za-z0-9.\-\[\]:]+)", text))
-    assert hosts <= {"estate.invalid", "10.0.2.10:18080"}, hosts
+    assert hosts <= {"estate.invalid", "127.0.0.1:18080", "localhost:18080"}, hosts
 
 
 # -- playing the estate ---------------------------------------------------------------------------------------------
