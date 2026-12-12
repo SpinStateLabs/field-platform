@@ -174,8 +174,13 @@ def test_f6b_capturing_connections_keep_stock_tls_verification():
     handler = fc._CapturingHTTPSHandler(sink)
     import urllib.request as ur
     stock_handler = ur.HTTPSHandler()
-    assert isinstance(handler, ur.HTTPSHandler) and handler._context.verify_mode == stock_handler._context.verify_mode == ssl.CERT_REQUIRED
-    assert handler._context.check_hostname is stock_handler._context.check_hostname is True
+    assert isinstance(handler, ur.HTTPSHandler)
+    # Python 3.11 leaves the handler's context None (the connection then builds the verifying default, asserted above);
+    # 3.12+ builds it in the handler. Either way it must equal what the stock handler has.
+    assert (handler._context is None) == (stock_handler._context is None)
+    if handler._context is not None:
+        assert handler._context.verify_mode == stock_handler._context.verify_mode == ssl.CERT_REQUIRED
+        assert handler._context.check_hostname is stock_handler._context.check_hostname is True
 
 
 def test_f6b_the_default_opener_is_still_the_documented_no_proxy_no_redirect_one():
