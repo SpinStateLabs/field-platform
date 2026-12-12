@@ -4,10 +4,28 @@ Owner decision 2026-11-22: pull requests run no GitHub CI. A pull request merges
 the GX10 passes on the exact head commit. `.github/workflows/ci.yml` runs on every push to `main` (the
 after-merge confirmation) and by hand on any branch (`gh workflow run ci.yml --ref <branch>`); it is not the gate.
 
+## Threat model
+
+What the gate is for, stated plainly so nobody reads more into a `RESULT=PASS` than it says.
+
+- **In scope:** the committed source of an honest pull request, run on a runner that may be dirty (stale or planted
+  bytecode, ignored leftovers, an old `summary.txt`); accidental shadowing (a module committed at the repository
+  root named like a standard-library module, such as `subprocess.py`, `re.py` or `hashlib.py`); accidental
+  leftovers (a background process a suite forgot to stop).
+- **Out of scope: deliberately hostile test code.** The gate runs the pull request's own code on the same host, so
+  it is not a security boundary against that code. A `conftest.py` hook can fake any outcome; a suite can start a
+  daemon in its own session or process group (`setsid`, `setpgid`) that outlives the reaper and writes after the
+  run; under `--allow-dirty` an untracked symlink (for example a `__pycache__` link) is followed. Nothing in this
+  gate contains that (no cgroups or namespaces).
+- **The defence against hostile test code is review**, before the gate result is trusted: read the pull request
+  diff for tests, `conftest.py`, plugins and any code that spawns processes or touches the file system outside
+  `tmp_path`. For a merge decision, always run from a fresh clone without `--allow-dirty`, then run
+  `scripts/ci/gx10_merge_check.sh` (below).
+
 ## Run it
 
-On the GX10, in a clean checkout of the commit to be merged (no uncommitted files), with a fresh `--out`
-directory, and with the shell start-up variables removed:
+On the GX10, in a fresh clone of the commit to be merged (no uncommitted files; never `--allow-dirty` for a merge
+decision), with a fresh `--out` directory outside the clone, and with the shell start-up variables removed:
 
 ```
 env -u BASH_ENV -u ENV scripts/ci/gx10_gate.sh --install --out <new empty directory>
@@ -66,7 +84,8 @@ the summary. The compose, Fly-image and upgrade smoke jobs (Docker) are not part
 
 **Merge only on the summary, never on the exit status.** Read `summary.txt` of this run's `--out` directory and
 merge only when all of these hold: the last line is exactly `RESULT=PASS`; the `HEAD=` line equals the commit to
-be merged (`git rev-parse` of the pull request head); `test_mode=0`; `python_required=3.12`. An exit status of 0
+be merged (`git rev-parse` of the pull request head); `test_mode=0`; `python_required=3.12` (the "Merge-step
+check" below does this, and more, in one command). An exit status of 0
 alone proves nothing: a shell start-up file (`BASH_ENV`, `ENV`), a wrapper, or a pipeline can return 0 for a
 run that did not finish, and a `summary.txt` left by an earlier run can say PASS. No `summary.txt`, or one from
 another `HEAD`, is not a pass.
@@ -91,14 +110,22 @@ by the run.
 
 - **Bytecode is purged, not audited.** A test that starts `python -I` or `-E` writes `__pycache__/*.pyc` whatever
   `PYTHONDONTWRITEBYTECODE` says, and python loads a pyc whose header matches its source without reading the
-  source. So the gate deletes every ignored `<dir>/__pycache__/<name>.pyc` (regular files and symlinks alike,
-  never followed; an ignored symlink named `__pycache__` is unlinked too; nothing outside the repository, and
-  nothing below a symlinked directory, is touched) before the install, before the first snapshot, before every
-  suite and before the last snapshot. A pyc that was in the tree before the run, or that an earlier suite wrote,
-  is therefore never loaded by a later suite, and none is left to differ between the two snapshots. The counts
+  source; a sourceless `<dir>/<mod>.pyc` beside the sources is imported as a module. So the gate deletes every
+  ignored `*.pyc` and `*.pyo` anywhere in the repository (inside a `__pycache__` or not; regular files and
+  symlinks alike, never followed; an ignored symlink named `__pycache__` is unlinked too; nothing outside the
+  repository, and nothing below a symlinked directory, is touched) before the install, before the first
+  snapshot, before every suite and before the last snapshot. Bytecode that was in the tree before the run, or
+  that an earlier suite wrote, is therefore gone before the next suite starts, and none is left to differ
+  between the two snapshots. The purge does not stop a suite from writing and loading bytecode of its own
+  within that suite (hostile code, see "Threat model"); it removes what an honest run leaves behind. The counts
   are in `logs/purge.log` and in the summary line `pyc_purged=`. The purge is the only thing the gate does to the
-  tree; every other ignored file is compared as before. Ignored bytecode outside a `__pycache__` (a sourceless
-  `<dir>/<mod>.pyc` that python imports) is not purged: run the gate in a fresh clone, as above.
+  tree; every other ignored file is compared as before. Bytecode that is not ignored (untracked, not in
+  `.gitignore`) is not purged: it shows as a dirty tree, which fails the run without `--allow-dirty`.
+- **The gate's own python cannot be shadowed.** Every python the gate runs for itself (plan, snapshots, purge,
+  tracked-file check, version probes, venv creation, install-step extraction) is started `python -I` with a scratch
+  directory outside the repository as its working directory, and gets the repository as an argument. A module
+  committed at the repository root with the name of a standard-library module cannot replace the gate's
+  `subprocess`, `re` or `hashlib`. The suites themselves still run in the repository, as in `ci.yml`.
 - **Tracked bytecode fails the run before anything runs.** If `git ls-files` lists a `.pyc` or `.pyo`, a path
   with a `__pycache__` component, or a path holding a control character, the summary says
   `FAIL tracked_files:` with the paths (escaped) and no suite is run.
@@ -109,10 +136,26 @@ by the run.
 - **Leftover processes are killed.** The install and each suite start as the leader of their own process group;
   when it ends, anything still running in that group is killed (`logs/leftovers.log`, and `leftovers_killed=` in
   the summary). The gate kills only the group it started, found by the pid of the child it launched, never by
-  name. A process that starts its own session escapes it, and nothing the gate does can stop a write after the
-  run has ended. **Before merging, the merge step re-checks that `git status --porcelain --ignored` is clean
-  (no file the run left) and that `HEAD` is still the recorded commit.** On native Windows python has no
-  `setsid`, so no process group is made and nothing is killed; the GX10 is Linux.
+  name. A process that starts its own session or process group (`setsid`, `setpgid`) escapes it and may write
+  after the run has ended; that is out of scope (see "Threat model"), and the merge-step check below is how a
+  late write is noticed. On native Windows python has no `setsid`, so no process group is made and nothing is
+  killed; the GX10 is Linux.
+
+### Merge-step check
+
+Before merging, run this against the finished run, with the full sha of the commit to be merged:
+
+```
+scripts/ci/gx10_merge_check.sh <out dir> <full 40-character head sha> [<clone dir>]
+```
+
+`<clone dir>` defaults to `<out dir>/../repo`. The script exits 0 and prints `MERGE_CHECK=PASS` only when
+`summary.txt` ends in exactly `RESULT=PASS` (one `RESULT=` line, no line starting `FAIL`), has one `HEAD=` line
+equal to the sha, `test_mode=0`, `python_required=3.12` and `dirty_files=0`, and the clone's `HEAD` is still the
+sha and `git status --porcelain --ignored --untracked-files=all` there prints nothing (the run left no file, and
+nothing was written after it ended). Otherwise it lists every failed check, prints `MERGE_CHECK=FAIL (<n>)` and exits
+1 (2 for a usage error). It reads files and runs read-only git commands. It does not replace the review of the
+pull request diff.
 
 `--install VENV_DIR` deletes `VENV_DIR` first only when it lies inside the run dir (`--out`); a path that exists
 elsewhere is refused, never removed.

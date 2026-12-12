@@ -42,12 +42,12 @@
 # suite, so a suite can read neither. The commit and the tree are compared at the
 # start and the end, including ignored files and the content of dirty or untracked
 # ones (the --out directory and the venv are excluded). The one thing the gate does to the
-# tree itself is the bytecode purge: every ignored <dir>/__pycache__/*.pyc (and an ignored
-# symlink named __pycache__) is deleted before the install, before the first snapshot,
+# tree itself is the bytecode purge: every ignored *.pyc and *.pyo anywhere in the tree (and an
+# ignored symlink named __pycache__) is deleted before the install, before the first snapshot,
 # before every suite and before the last snapshot (counts in logs/purge.log and in the
 # summary line pyc_purged=). A `python -I` or `-E` child writes bytecode whatever
-# PYTHONDONTWRITEBYTECODE says; the purge means python never loads a pyc that was in the tree
-# before the run or that an earlier suite wrote, and none is left for the end snapshot. A run
+# PYTHONDONTWRITEBYTECODE says; the purge removes the bytecode that was in the tree before the run or
+# that an earlier suite wrote before the next suite starts, and none is left for the end snapshot. A run
 # fails at once, running nothing, if git tracks a .pyc/.pyo, a path inside a __pycache__, or a
 # path with a control character. A path or a symlink target in a snapshot row is escaped
 # (backslash, TAB, newline, CR and the other control characters become \\, \t, \n, \r, \xNN), so a name cannot forge a row. Each suite (and the install) is started
@@ -59,11 +59,33 @@
 # contents); tree-diff.txt (every path), tree-start.txt and tree-end.txt hold the list and the snapshots:
 # paths with the sha256 of each dirty or untracked file and the size and mtime of each ignored file.
 # Do not share the out dir.
+#
+# Threat model. In scope: the committed source of an honest pull request run on a runner that may be dirty
+# (stale bytecode, ignored leftovers, an old summary), accidental shadowing (a root module named like a
+# standard-library module) and accidental leftovers (a background process a suite forgot). Out of scope:
+# deliberately hostile test code. The gate runs the pull request's own code on the host, so it is not a
+# security boundary against it: a conftest hook can fake an outcome, a suite can start a daemon in its own
+# session or process group (setsid, setpgid) that outlives the reaper below, and under --allow-dirty an
+# untracked symlink can be followed. The defence against those is review of the pull request diff (tests,
+# conftest, and any code that spawns processes), and, for a merge decision, a run from a fresh clone without
+# --allow-dirty followed by scripts/ci/gx10_merge_check.sh. The purge below removes ignored bytecode so that a
+# later suite does not load what was left in the tree; it is not a defence against code that writes bytecode
+# itself.
+# Every python the gate runs for itself (the plan, the snapshots, the purge, the tracked-file check, the
+# version probes, the venv creation) is started `python -I` from a scratch directory outside the repository, so
+# a module committed at the repository root (subprocess.py, re.py, hashlib.py ...) cannot shadow the standard
+# library for the gate. The launcher that starts each suite is `python -I` too (it must keep the repository as
+# its working directory, because the suite runs there, and -I keeps that directory off its import path).
 set -u
 unset BASH_ENV ENV
 
+# absolute PATH: PATH made absolute against the current directory (unchanged when it already is absolute).
+absolute() { case $1 in /*|[A-Za-z]:[\\/]*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+
 REPO=${GATE_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
+REPO=$(absolute "$REPO")
 BOOT_PY=${GATE_PYTHON:-$(command -v python3.12 || command -v python3 || command -v python)}
+case $BOOT_PY in */*) BOOT_PY=$(absolute "$BOOT_PY") ;; esac
 REQ_PY=${GATE_PYTHON_VERSION:-3.12}
 TEST_MODE=0; [ "${GATE_TEST_MODE:-}" = 1 ] && TEST_MODE=1
 INSTALL=0; VENV=""; OUT=""; ALLOW_DIRTY=0; LIST=0
@@ -78,6 +100,7 @@ while [ "$i" -lt "${#args[@]}" ]; do
   i=$((i + 1))
 done
 
+[ -z "$OUT" ] || OUT=$(absolute "$OUT")
 SHA=$(git -C "$REPO" rev-parse HEAD 2>/dev/null) || SHA=""
 SUMMARY=""; FINAL=""
 if [ "$LIST" != 1 ]; then
@@ -120,7 +143,13 @@ CI_YML="$REPO/.github/workflows/ci.yml"
 [ -n "$BOOT_PY" ] || abort "no python found"
 cd "$REPO" || abort "cannot enter $REPO"
 [ -n "$SHA" ] || abort "$REPO is not a git checkout"
-GOT_PY=$("$BOOT_PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null | tr -d '\r')
+# gpy ARGS: the gate's own python. -I (isolated: no current directory, no user site, no PYTHON* variables on
+# the import path) and a scratch working directory outside the repository, so nothing committed in the
+# repository can shadow a standard-library module for the gate. The repository is always passed as an argument.
+NEUTRAL=$(mktemp -d "${TMPDIR:-/tmp}/gate-neutral.XXXXXX") || abort "cannot create a scratch directory"
+trap 'rm -rf -- "$NEUTRAL"' EXIT
+gpy() { ( cd "$NEUTRAL" && exec "$BOOT_PY" -I "$@" ); }
+GOT_PY=$(gpy -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null | tr -d '\r')
 [ "$GOT_PY" = "$REQ_PY" ] || abort "python ${GOT_PY:-unknown} found, $REQ_PY required (set GATE_PYTHON to a $REQ_PY interpreter)"
 STATUS0=$(git status --porcelain 2>/dev/null | tr -d '\r')
 DIRTY=$(printf '%s\n' "$STATUS0" | grep -c . || true)
@@ -135,16 +164,17 @@ DIRTY=$(printf '%s\n' "$STATUS0" | grep -c . || true)
 #             every other control character become \\ \t \n \r \xNN. A name cannot forge a second row or a
 #             second field, and the escaping is reversible, so two different names never give one row.
 #   purge     delete every ignored compiled-bytecode file and print how many: a row git reports as ignored
-#             ("!!") whose whole path matches <dir>/__pycache__/<name>.pyc, regular files and symlinks alike
-#             (a symlink is unlinked, never followed), and an ignored symlink named __pycache__ itself (python
-#             would read through it). Nothing is deleted unless every directory above it is a real directory
+#             ("!!") whose path ends in .pyc or .pyo, anywhere in the repository (inside a __pycache__, or a
+#             sourceless <dir>/<mod>.pyc beside the sources), regular files and symlinks alike (a symlink is
+#             unlinked, never followed), and an ignored symlink named __pycache__ itself (python would read
+#             through it). Nothing is deleted unless every directory above it is a real directory
 #             inside the repository (no symlink on the way), so nothing outside the repository is touched.
 #   tracked   list (escaped, one per line) the tracked paths the gate refuses: any path with a __pycache__
 #             component, ending in .pyc or .pyo, or holding a control character; exit 1 if there are any.
 # The excluded directories (the --out directory and the venv) are left out of snapshot and purge: the gate
 # writes there itself.
 gate_py() {
-  "$BOOT_PY" - "$@" <<'PY'
+  gpy - "$@" <<'PY'
 import hashlib, os, re, stat, subprocess, sys
 mode = sys.argv[1]
 repo = os.path.realpath(sys.argv[2])
@@ -228,8 +258,8 @@ if mode == "snapshot":
         rows.append("%s\t%s\t%s" % (xy, shown, esc(sig)))
     out(sorted(rows))
 elif mode == "purge":
-    PYC = re.compile(r"(?:.*/)?__pycache__/[^/\x00-\x1f\x7f]+\.pyc")
-    CACHE = re.compile(r"(?:.*/)?__pycache__")
+    PYC = re.compile(r"(?s).*\.py[co]")
+    CACHE = re.compile(r"(?s)(?:.*/)?__pycache__")
     n = 0
     for xy, path, orig, full in status_rows():
         if xy != "!!" or not (PYC.fullmatch(path) or (CACHE.fullmatch(path) and os.path.islink(full))):
@@ -293,7 +323,7 @@ except OSError:
     pass
 os.execvp(sys.argv[1], sys.argv[1:])'
 HAVE_SETSID=0; LAUNCHER=()
-if "$BOOT_PY" -c 'import os, sys; sys.exit(0 if hasattr(os, "setsid") else 1)' 2>/dev/null; then
+if gpy -c 'import os, sys; sys.exit(0 if hasattr(os, "setsid") else 1)' 2>/dev/null; then
   HAVE_SETSID=1; LAUNCHER=("$BOOT_PY" -I -c "$LAUNCH")
 fi
 LEFT=0
@@ -311,7 +341,7 @@ reap() {
 
 # Derive the plan from ci.yml (standard library only). Lines: SUITE|name|kind|dir-or-args
 plan() {
-  "$BOOT_PY" - "$CI_YML" "$REPO" <<'PY'
+  gpy - "$CI_YML" "$REPO" <<'PY'
 import os, re, sys
 ci, repo = sys.argv[1], sys.argv[2]
 lines = open(ci, encoding="utf-8").read().splitlines()
@@ -495,16 +525,17 @@ purge_pyc "the install"
 PY=$BOOT_PY
 if [ "$INSTALL" = 1 ]; then
   [ -n "$VENV" ] || VENV="$OUT/venv"
+  VENV=$(absolute "$VENV")
   if [ -e "$VENV" ]; then
-    if "$BOOT_PY" -c 'import os, sys; v, o = [os.path.normcase(os.path.realpath(p)) for p in sys.argv[1:3]]; sys.exit(0 if v != o and os.path.commonpath([v, o]) == o else 1)' "$VENV" "$OUT" 2>/dev/null; then
+    if gpy -c 'import os, sys; v, o = [os.path.normcase(os.path.realpath(p)) for p in sys.argv[1:3]]; sys.exit(0 if v != o and os.path.commonpath([v, o]) == o else 1)' "$VENV" "$OUT" 2>/dev/null; then
       rm -rf -- "$VENV"
     else
       stop "venv: refusing to delete $VENV, which exists outside the run dir $OUT; remove it yourself or choose another path"
     fi
   fi
-  "$BOOT_PY" -m venv "$VENV" > "$OUT/logs/venv.log" 2>&1 || stop "venv: could not create $VENV"
+  gpy -m venv "$VENV" > "$OUT/logs/venv.log" 2>&1 || stop "venv: could not create $VENV"
   if [ -x "$VENV/bin/python" ]; then PY="$VENV/bin/python"; PYBIN="$VENV/bin"; else PY="$VENV/Scripts/python"; PYBIN="$VENV/Scripts"; fi
-  INSTALL_BLOCK=$("$BOOT_PY" - "$CI_YML" <<'PY'
+  INSTALL_BLOCK=$(gpy - "$CI_YML" <<'PY'
 import re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
 for i, ln in enumerate(lines):

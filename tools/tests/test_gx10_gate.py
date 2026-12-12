@@ -16,10 +16,14 @@ outside the run dir is never deleted; (13) the root-run and tools suites run as 
 file descriptor (3) is closed for a suite; (15) the tree check covers ignored files and the
 content of dirty or untracked ones; (16) an interpreter other than 3.12 passes only when
 GATE_TEST_MODE=1 is also set, and the summary records both; (17) BASH_ENV and ENV are unset;
-(18) every ignored __pycache__/*.pyc is deleted before the install, the first snapshot, every suite and the
+(18) every ignored bytecode file is deleted before the install, the first snapshot, every suite and the
 last snapshot, so a planted or pre-existing pyc is never loaded and none differs between the snapshots;
 (19) a snapshot row cannot be forged by a name or a link target, and tracked bytecode or control-character
-paths fail the run before it runs anything; (20) what a suite leaves running is killed when it ends.
+paths fail the run before it runs anything; (20) what a suite leaves running is killed when it ends;
+(21) every ignored *.pyc and *.pyo anywhere in the tree is purged, a sourceless one beside the sources included;
+(22) the gate's own python runs `-I` from a scratch directory, so a root subprocess.py, re.py or hashlib.py cannot
+hide a tree change. Scope: honest pull requests on a possibly dirty runner (docs/runbooks/merge-gate.md, Threat
+model); deliberately hostile test code is out of scope and is not tested for.
 
 Stated limit: the fake-repo runs use the current interpreter and a stub ci.yml; the real
 run on the GX10 is the gate itself, not this test. Needs bash on PATH (skips without).
@@ -701,14 +705,13 @@ def test_an_ignored_pyc_written_by_a_suite_is_purged_and_the_run_passes(tmp_path
 
 
 @pytest.mark.parametrize("rel,ignore", [
-    ("loose.pyc", "*.pyc\n"),                                   # ignored, but not inside a __pycache__
     ("tools/__pycache__/ok.cpython-312.pyc", "scratch.tmp\n"),  # inside a __pycache__, but not ignored
     ("tools/__pycache__/notes.txt", "__pycache__/\n"),          # ignored __pycache__, but not bytecode
-    ("tools/__pycache__/ok.cpython-312.pyo", "__pycache__/\n"),  # .pyo is not purged: the tree check sees it
+    ("loose.pyc.txt", "*.txt\n"),                               # ignored, but not named *.pyc or *.pyo
     pytest.param("tools/__pycache__/ok.cpython-312.pyc\n", "__pycache__/\n",   # a trailing newline is not bytecode
                  marks=pytest.mark.skipif(sys.platform == "win32", reason="no newline in a Windows file name")),
 ])
-def test_only_ignored_pyc_in_a_pycache_is_purged_everything_else_is_a_tree_change(tmp_path, rel, ignore):
+def test_only_ignored_bytecode_is_purged_everything_else_is_a_tree_change(tmp_path, rel, ignore):
     repo = _fake_repo(tmp_path)
     (repo / ".gitignore").write_text(ignore, encoding="utf-8")
     (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
@@ -761,6 +764,141 @@ def test_a_pyc_reached_through_a_symlinked_pycache_inside_the_repo_is_not_loaded
     summary = _summary(out)
     assert res.returncode == 0, res.stdout + res.stderr + summary
     assert re.search(r"^PASS alpha rc=0 ", summary, re.M) and not (repo / "tools" / "__pycache__").is_symlink()
+
+
+@pytest.mark.parametrize("rel,ignore", [
+    ("loose.pyc", "*.pyc\n"),                                    # ignored bytecode outside a __pycache__
+    ("tools/sub/mod.pyo", "*.pyo\n"),                            # .pyo too, in a nested directory
+    ("tools/__pycache__/ok.cpython-312.pyo", "__pycache__/\n"),  # .pyo inside a __pycache__
+])
+def test_every_ignored_pyc_or_pyo_anywhere_is_purged(tmp_path, rel, ignore):
+    """Red-team F3: not only <dir>/__pycache__/*.pyc. A suite writes it, the run still passes, nothing is left."""
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text(ignore, encoding="utf-8")
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "from pathlib import Path\n\n\ndef test_x():\n"
+        f"    p = Path(__file__).resolve().parents[3] / {rel!r}\n"
+        "    p.parent.mkdir(parents=True, exist_ok=True)\n    p.write_bytes(b'bytecode')\n", encoding="utf-8")
+    _commit(repo, "a suite that writes " + rel)
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert not (repo / rel).exists() and _purged(summary) >= 1
+
+
+SOURCELESS_READER = '''\
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def test_x():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "tests"))
+    with pytest.raises(ImportError):
+        import evilmod
+'''
+
+
+def test_a_sourceless_ignored_pyc_beside_the_sources_is_purged_before_the_install(tmp_path):
+    """Red-team F3: a pre-existing ignored tools/tests/evilmod.pyc, outside any __pycache__, is a module python
+    imports (sourceless import). It must be gone before the install and before the first suite."""
+    import py_compile
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+    _set_suite(repo, "alpha", SOURCELESS_READER)
+    _commit(repo, "ignore *.pyc; alpha expects evilmod to be unimportable")
+    src = tmp_path / "evilmod_src.py"
+    src.write_text("VALUE = 'planted'\n", encoding="utf-8")
+    pyc = repo / "tools" / "tests" / "evilmod.pyc"
+    py_compile.compile(str(src), cfile=str(pyc), doraise=True)
+    assert pyc.is_file()
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert re.search(r"^PASS alpha rc=0 ", summary, re.M) and not pyc.exists()
+    assert (out / "logs" / "purge.log").read_text(encoding="utf-8").splitlines()[0] == "purge before the install: 1"
+
+
+# 21. the gate's own python is isolated: a repository-root module cannot shadow the standard library for it
+SHIMS = {
+    # git status looks empty to the gate: an ignored file written by a suite goes unseen
+    "subprocess": "class _R:\n    stdout = b''\n\n\ndef run(*a, **k):\n    return _R()\n",
+    # every content signature is the same: a rewrite of an untracked file goes unseen
+    "hashlib": ("class sha256:\n    def update(self, b):\n        pass\n\n    def hexdigest(self):\n"
+                "        return '0' * 64\n"),
+    # no pattern ever matches: nothing is purged and no tracked path is refused
+    "re": ("class _P:\n    def fullmatch(self, s):\n        return None\n\n    def search(self, s):\n"
+           "        return None\n\n\ndef compile(*a, **k):\n    return _P()\n\n\ndef search(*a, **k):\n    return None\n"),
+}
+
+
+@pytest.mark.parametrize("module", sorted(SHIMS))
+def test_a_root_module_named_like_a_stdlib_module_cannot_hide_a_tree_change(tmp_path, module):
+    """Red-team F1. A committed root subprocess.py, hashlib.py or re.py was imported by the gate's own python (cwd
+    = the repository, sys.path[0] = ''). The old gate then saw an empty or constant tree and passed a run that
+    changed it. The suite only does what it should: write one ignored file (or rewrite one untracked file)."""
+    repo = _fake_repo(tmp_path)
+    (repo / f"{module}.py").write_text(SHIMS[module], encoding="utf-8")
+    (repo / ".gitignore").write_text("scratch.tmp\n", encoding="utf-8")
+    _commit(repo, f"a root {module}.py")
+    extra = ()
+    if module == "hashlib":
+        _writer(repo, "stray.txt", "y")
+        (repo / "stray.txt").write_text("x", encoding="utf-8")   # untracked: the status line stays `?? stray.txt`
+        extra = ("--allow-dirty",)
+    else:
+        _writer(repo, "scratch.tmp", "x")
+    out = tmp_path / "out"
+    res = _run(repo, out, *extra)
+    summary = _summary(out)
+    assert res.returncode != 0, res.stdout + summary
+    assert re.search(r"^FAIL tree_changed", summary, re.M), summary
+    assert "RESULT=PASS" not in summary
+
+
+@pytest.mark.parametrize("module", ["subprocess", "hashlib", "re", "os", "json", "venv", "sys"])
+def test_a_root_module_named_like_a_stdlib_module_does_not_break_an_honest_run(tmp_path, module):
+    """Accident, not attack: any root module named like a stdlib one (here a broken one) leaves the gate working,
+    including its python -m venv under --install."""
+    repo = _fake_repo(tmp_path)
+    (repo / f"{module}.py").write_text("raise RuntimeError('shadow of the standard library')\n", encoding="utf-8")
+    _commit(repo, f"a root {module}.py")
+    out = tmp_path / "out"
+    res = _run(repo, out, "--install", str(out / "venv")) if module == "venv" else _run(repo, out)
+    summary = _summary(out)
+    if module == "venv":
+        # the fake ci.yml has no 'Install platform' step: the run fails there, after the venv was created
+        assert (out / "venv").is_dir(), summary
+        assert "install: no 'Install platform' step" in summary and "venv: could not create" not in summary
+    else:
+        assert res.returncode == 0, res.stdout + res.stderr + summary
+
+
+def test_the_gate_python_runs_isolated_from_a_scratch_directory(tmp_path):
+    """Every python the gate runs for itself is `python -I` and does not start in the repository. A probe wrapper
+    records, for each call, whether its first argument is -I, whether the code is the setsid launcher (which keeps
+    the repository as its working directory on purpose, because the suite runs there) and whether it ran in the repo."""
+    repo = _fake_repo(tmp_path)
+    log = tmp_path / "probe.log"
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        '#!/usr/bin/env bash\n'
+        'here=out; [ "$PWD" -ef "' + repo.as_posix() + '" ] && here=repo\n'
+        'launcher=no; case "$*" in *os.setsid*) launcher=yes ;; esac\n'
+        'printf "%s %s %s\n" "$1" "$launcher" "$here" >> "' + log.as_posix() + '"\n'
+        'exec "' + Path(sys.executable).as_posix() + '" "$@"\n', encoding="utf-8", newline="\n")
+    probe.chmod(0o755)
+    out = tmp_path / "out"
+    res = _run(repo, out, env={"GATE_PYTHON": str(probe)})
+    assert res.returncode == 0, res.stdout + res.stderr + _summary(out)
+    rows = [r.split() for r in log.read_text(encoding="utf-8").splitlines()]
+    mine = [r for r in rows if r[0] == "-I" and r[1] == "no"]          # the gate's own calls (suites never pass -I)
+    assert len(mine) >= 4, rows                                          # version probe, setsid probe, plan, purge, ...
+    assert all(r[2] == "out" for r in mine), rows                        # none of them ran in the repository
+    assert all(r[0] == "-I" for r in rows if r[1] == "yes"), rows        # the launcher is isolated too
 
 
 # 19. a snapshot row cannot be forged by a name or a link target; tracked bytecode and control characters fail the run
