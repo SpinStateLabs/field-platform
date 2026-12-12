@@ -4,10 +4,20 @@ Pins: (1) the suite list is derived from ci.yml, so every per-service suite and 
 check step of the `tests` job appears in the plan; (2) the gate fails closed on a failing
 suite, on a suite that collects nothing, and on a dirty tree; (3) it skips, and says so,
 a suite whose directory is absent; (4) it writes a summary with the HEAD sha and
-per-suite counts; (5) ci.yml points at the in-repo doc.
+per-suite counts; (5) ci.yml points at the in-repo doc; (6) a suite that reads stdin
+cannot swallow the rest of the plan, and every planned suite must appear in the summary;
+(7) a renamed or missing ci.yml step (core, services, tools, checks) fails, never drops;
+(8) pytest counts come from the last line of the log only; (9) HEAD and the porcelain
+status are compared at the start and the end; (10) a stale summary never survives and
+every early exit writes RESULT=FAIL; (11) a check step with more than one command line,
+or with working-directory/env/shell, fails; (12) the interpreter must be 3.12 and a venv
+outside the run dir is never deleted; (13) the root-run and tools suites run as bare
+`pytest` and the tools suite is ci.yml's two shards, not the whole directory.
 
 Stated limit: the fake-repo runs use the current interpreter and a stub ci.yml; the real
-run on the GX10 is the gate itself, not this test. Needs bash on PATH (skips without)."""
+run on the GX10 is the gate itself, not this test. Needs bash on PATH (skips without).
+The gate demands python 3.12; this test rig runs on the CI matrix, so it sets
+GATE_PYTHON_VERSION to its own interpreter, and one test runs without it."""
 from __future__ import annotations
 
 import os
@@ -23,12 +33,26 @@ ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts" / "ci" / "gx10_gate.sh"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 BASH = shutil.which("bash")
+PYENV = {"GATE_PYTHON_VERSION": "%d.%d" % sys.version_info[:2]}
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
-STUB_CI = """\
-jobs:
+STUB_CI = r"""jobs:
   tests:
     steps:
+      - name: Test field-core + non-conftest services
+        if: matrix.shard == 1
+        run: >
+          pytest -q packages/field-core/tests
+          services/alpha/tests
+      - name: Test tools (stub)
+        env:
+          TOOLS_SHARD: ${{ matrix.shard }}
+        run: |
+          HEAVY="tools/tests/test_heavy.py"
+          case "$TOOLS_SHARD" in
+            1) pytest -q tools/tests/test_heavy.py ;;
+            2) FILES=$(ls tools/tests/test_*.py | grep -vxF -f <(printf '%s\n' $HEAVY)); printf '%s\n' $FILES | xargs -r pytest -q ;;
+          esac
       - name: Test services with local conftest/imports
         if: matrix.shard == 2
         run: |
@@ -45,6 +69,8 @@ jobs:
         run: python tools/ok.py
 """
 
+PASSING = "def test_x():\n    assert True\n"
+
 
 def _git(cwd: Path, *args: str) -> None:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@users.noreply.github.com",
@@ -52,12 +78,26 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=env)
 
 
-def _fake_repo(tmp: Path, beta_passes: bool = True, with_beta_tests: bool = True) -> Path:
+def _commit(repo: Path, msg: str = "change") -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", msg)
+
+
+def _fake_repo(tmp: Path, beta_passes: bool = True, with_beta_tests: bool = True, ci: str = STUB_CI) -> Path:
     r = tmp / "repo"
     (r / ".github" / "workflows").mkdir(parents=True)
-    (r / ".github" / "workflows" / "ci.yml").write_text(STUB_CI, encoding="utf-8")
-    (r / "tools").mkdir()
+    (r / ".github" / "workflows" / "ci.yml").write_text(ci, encoding="utf-8")
+    (r / "tools" / "tests").mkdir(parents=True)
     (r / "tools" / "ok.py").write_text("", encoding="utf-8")
+    (r / "tools" / "tests" / "test_heavy.py").write_text(PASSING, encoding="utf-8")
+    # shard 2: ci.yml runs bare `pytest`, which does not put the current directory on sys.path
+    (r / "tools" / "tests" / "test_light.py").write_text(
+        "import os, sys\n\n\ndef test_cwd_not_on_sys_path():\n"
+        "    cwd = os.path.realpath(os.getcwd())\n"
+        "    assert cwd not in [os.path.realpath(p or '.') for p in sys.path]\n", encoding="utf-8")
+    ct = r / "packages" / "field-core" / "tests"
+    ct.mkdir(parents=True)
+    (ct / "test_c.py").write_text(PASSING.replace("test_x", "test_c"), encoding="utf-8")
     for name, ok in (("alpha", True), ("beta", beta_passes)):
         if name == "beta" and not with_beta_tests:
             continue
@@ -65,48 +105,62 @@ def _fake_repo(tmp: Path, beta_passes: bool = True, with_beta_tests: bool = True
         t.mkdir(parents=True)
         (t / "test_x.py").write_text(f"def test_x():\n    assert {ok}\n", encoding="utf-8")
     _git(tmp, "init", "-q", "repo")
-    _git(r, "add", "-A")
-    _git(r, "commit", "-q", "-m", "init")
+    _commit(r, "init")
     return r
 
 
-def _run(repo: Path, out: Path, *extra: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable}
-    return subprocess.run([BASH, str(GATE), "--out", str(out), *extra], cwd=repo, env=env,
-                          capture_output=True, text=True)
+def _run(repo: Path, out: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    e = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable, **PYENV, **(env or {})}
+    return subprocess.run([BASH, str(GATE), "--out", str(out), *extra], cwd=repo, env=e,
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def _summary(out: Path) -> str:
+    return (out / "summary.txt").read_text(encoding="utf-8")
 
 
 def test_plan_is_derived_from_ci_yml():
-    env = {**os.environ, "GATE_PYTHON": sys.executable}
+    env = {**os.environ, "GATE_PYTHON": sys.executable, **PYENV}
     plan = subprocess.run([BASH, str(GATE), "--list"], cwd=ROOT, env=env, capture_output=True, text=True)
     assert plan.returncode == 0, plan.stderr
     text = CI.read_text(encoding="utf-8")
     loop = re.search(r"for s in ([^;]*); do", text[text.index("Test services with local conftest"):]).group(1)
     for svc in loop.replace("\\", " ").split():
         assert f"|services/{svc}\n" in plan.stdout + "\n", svc
-    for check in ("verify_sync", "vulture", "topology_lint", "environment_anchors", "tools", "core"):
+    for check in ("verify_sync", "vulture", "topology_lint", "environment_anchors", "tools1", "tools2", "core"):
         assert f"SUITE|{check}|" in plan.stdout, check
     assert "|missing|" not in plan.stdout
+    # the tools suite is ci.yml's own two shards, not the whole directory
+    heavy = re.search(r'HEAVY="([^"]*)"', text).group(1).split()
+    t1 = [ln for ln in plan.stdout.splitlines() if ln.startswith("SUITE|tools1|")][0].split("|")[3].split()
+    t2 = [ln for ln in plan.stdout.splitlines() if ln.startswith("SUITE|tools2|")][0].split("|")[3].split()
+    every = sorted("tools/tests/" + p.name for p in (ROOT / "tools" / "tests").glob("test_*.py"))
+    assert t1 == heavy and t2 == [f for f in every if f not in heavy]
+    assert "SUITE|tools|" not in plan.stdout
 
 
 def test_passes_and_writes_summary(tmp_path):
     repo = _fake_repo(tmp_path)
     out = tmp_path / "out"
     res = _run(repo, out)
-    summary = (out / "summary.txt").read_text(encoding="utf-8")
+    summary = _summary(out)
     assert res.returncode == 0, res.stdout + res.stderr
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
     assert f"HEAD={head}" in summary
     assert re.search(r"^PASS alpha rc=0 passed=1 failed=0 errors=0", summary, re.M)
+    for name in ("core", "tools1", "tools2"):
+        assert re.search(rf"^PASS {name} rc=0 passed=\d+ ", summary, re.M), name
     assert "SKIP ghost (directory missing at this commit)" in summary
+    assert "suites_planned=" in summary
     assert summary.rstrip().endswith("RESULT=PASS")
+    assert not (out / "summary.partial").exists()
 
 
 def test_fails_closed_on_a_failing_suite(tmp_path):
     repo = _fake_repo(tmp_path, beta_passes=False)
     out = tmp_path / "out"
     res = _run(repo, out)
-    summary = (out / "summary.txt").read_text(encoding="utf-8")
+    summary = _summary(out)
     assert res.returncode != 0
     assert re.search(r"^FAIL beta rc=1 passed=0 failed=1", summary, re.M)
     assert "RESULT=FAIL" in summary
@@ -122,10 +176,205 @@ def test_fails_closed_on_a_dirty_tree_unless_allowed(tmp_path):
 def test_a_suite_that_collects_nothing_fails(tmp_path):
     repo = _fake_repo(tmp_path)
     (repo / "services" / "beta" / "tests" / "test_x.py").write_text("", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "empty")
+    _commit(repo, "empty")
     out = tmp_path / "out"
     assert _run(repo, out).returncode != 0
-    assert re.search(r"^FAIL beta ", (out / "summary.txt").read_text(encoding="utf-8"), re.M)
+    assert re.search(r"^FAIL beta ", _summary(out), re.M)
+
+
+# 1. a suite that reads stdin must not swallow the rest of the plan
+def test_a_suite_that_reads_stdin_cannot_swallow_the_plan(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / "tools" / "ok.py").write_text("import sys\nsys.stdin.read()\n", encoding="utf-8")
+    _commit(repo, "ok.py reads stdin")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr
+    for name in ("verify_sync", "alpha", "beta", "core", "tools1", "tools2", "vulture", "topology_lint",
+                 "environment_anchors"):
+        assert re.search(rf"^PASS {name} ", summary, re.M), (name, summary)
+    assert re.search(r"suites_planned=(\d+) suites_in_summary=\1\b", summary)
+
+
+# 2. a missing or renamed step is a FAIL, never a silent drop
+@pytest.mark.parametrize("old,new,failing", [
+    ("Test field-core + non-conftest services", "Test field-core and others", "core"),
+    ("Test services with local conftest/imports", "Test services (renamed)", "services"),
+    ("Test tools (stub)", "Run the tools suites", "tools"),
+    ("Dead-code gate (stub)", "Dead code (renamed)", "vulture"),
+    ("Deployed-topology lint (stub)", "Topology (renamed)", "topology_lint"),
+    ("Environment doc anchors (stub)", "Anchors (renamed)", "environment_anchors"),
+    ("Vendored field-agent templates in sync", "Templates (renamed)", "verify_sync"),
+])
+def test_a_renamed_ci_step_fails_the_gate(tmp_path, old, new, failing):
+    assert old in STUB_CI
+    repo = _fake_repo(tmp_path, ci=STUB_CI.replace(old, new))
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    assert res.returncode != 0, res.stdout
+    summary = _summary(out)
+    assert re.search(rf"^FAIL {failing} \(", summary, re.M), summary
+    assert "RESULT=FAIL" in summary
+
+
+def test_the_stub_without_a_core_step_does_not_pass(tmp_path):
+    ci = STUB_CI.replace("""      - name: Test field-core + non-conftest services
+        if: matrix.shard == 1
+        run: >
+          pytest -q packages/field-core/tests
+          services/alpha/tests
+""", "")
+    assert "field-core" not in ci
+    repo = _fake_repo(tmp_path, ci=ci)
+    assert _run(repo, tmp_path / "out").returncode != 0
+
+
+def test_a_core_step_or_services_loop_that_names_nothing_fails(tmp_path):
+    for n, ci in enumerate((STUB_CI.replace("pytest -q packages/field-core/tests\n          services/alpha/tests",
+                                            "pytest -q --version"),
+                            STUB_CI.replace("for s in alpha beta ghost; do", "for s in ; do"))):
+        base = tmp_path / str(n)
+        base.mkdir()
+        repo = _fake_repo(base, ci=ci)
+        out = base / "out"
+        assert _run(repo, out).returncode != 0
+        assert re.search(r"^FAIL (core|services) \(", _summary(out), re.M)
+
+
+# 3. counts come from the last non-empty line of the log
+def test_pytest_counts_ignore_text_in_the_body_of_the_log(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / "services" / "beta" / "tests" / "test_x.py").write_text(
+        "import warnings\nimport pytest\n\nwarnings.warn('7 passed')\n\n\n"
+        "@pytest.mark.skip(reason='all skipped')\ndef test_x():\n    pass\n", encoding="utf-8")
+    _commit(repo, "skipped suite with a misleading warning")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    assert res.returncode != 0
+    assert re.search(r"^FAIL beta rc=0 passed=0 ", _summary(out), re.M), _summary(out)
+
+
+# 4. HEAD and the tree are the same at the end as at the start
+def test_head_that_moves_during_the_run_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "import subprocess\nfrom pathlib import Path\n\n\ndef test_x():\n"
+        "    root = Path(__file__).resolve().parents[3]\n"
+        "    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@users.noreply.github.com',\n"
+        "                    'commit', '--allow-empty', '-q', '-m', 'moved'], cwd=root, check=True)\n",
+        encoding="utf-8")
+    _commit(repo, "a suite that commits")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    assert res.returncode != 0
+    assert re.search(r"^FAIL head_moved", _summary(out), re.M)
+
+
+def test_a_tree_that_changes_during_the_run_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "from pathlib import Path\n\n\ndef test_x():\n"
+        "    (Path(__file__).resolve().parents[3] / 'left_behind.txt').write_text('x')\n", encoding="utf-8")
+    _commit(repo, "a suite that writes into the tree")
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+# 5. root-run and tools suites run like ci.yml (bare pytest, shards), not `python -m pytest tools/tests`
+def test_tools_and_core_run_as_bare_pytest_in_two_shards(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    assert res.returncode == 0, res.stdout + res.stderr
+    summary = _summary(out)
+    # test_light.py (shard 2) fails if the current directory is on sys.path, as `python -m pytest` makes it
+    assert re.search(r"^PASS tools2 rc=0 passed=1 ", summary, re.M)
+    assert re.search(r"^PASS tools1 rc=0 passed=1 ", summary, re.M)
+
+
+def test_an_empty_shard_two_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / "tools" / "tests" / "test_light.py").unlink()
+    _commit(repo, "no shard 2 files")
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    assert re.search(r"^FAIL tools2 \(shard 2 is empty", _summary(out), re.M)
+
+
+# 7. a check step is run whole or not at all
+def test_a_check_step_with_two_command_lines_fails(tmp_path):
+    ci = STUB_CI.replace("      - name: Dead-code gate (stub)\n        run: python tools/ok.py\n",
+                         "      - name: Dead-code gate (stub)\n        run: |\n          python tools/ok.py\n"
+                         "          python tools/ok.py\n")
+    assert "python tools/ok.py\n          python" in ci
+    repo = _fake_repo(tmp_path, ci=ci)
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    assert re.search(r"^FAIL vulture \(step has 2 command lines", _summary(out), re.M)
+
+
+def test_a_check_step_with_working_directory_fails(tmp_path):
+    ci = STUB_CI.replace("      - name: Deployed-topology lint (stub)\n",
+                         "      - name: Deployed-topology lint (stub)\n        working-directory: tools\n")
+    repo = _fake_repo(tmp_path, ci=ci)
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    assert re.search(r"^FAIL topology_lint \(step sets working-directory", _summary(out), re.M)
+
+
+# 9. no stale summary; every early exit writes RESULT=FAIL
+def test_a_stale_summary_never_survives_an_early_exit(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "summary.txt").write_text("HEAD=old\nRESULT=PASS\n", encoding="utf-8")
+    (repo / ".github" / "workflows" / "ci.yml").unlink()
+    res = _run(repo, out)
+    assert res.returncode == 2
+    summary = _summary(out)
+    assert "RESULT=PASS" not in summary and summary.rstrip().endswith(")")
+    assert "RESULT=FAIL" in summary
+
+
+def test_an_unknown_argument_and_a_wrong_python_write_a_failing_summary(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "summary.txt").write_text("RESULT=PASS\n", encoding="utf-8")
+    assert _run(repo, out, "--bogus").returncode == 2
+    assert "RESULT=PASS" not in _summary(out) and "RESULT=FAIL" in _summary(out)
+    (out / "summary.txt").write_text("RESULT=PASS\n", encoding="utf-8")
+    res = _run(repo, out, env={"GATE_PYTHON_VERSION": "2.7"})
+    assert res.returncode == 2
+    assert "RESULT=FAIL" in _summary(out) and "2.7 required" in _summary(out)
+
+
+def test_the_default_python_requirement_is_3_12(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    env = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable}
+    env.pop("GATE_PYTHON_VERSION", None)
+    res = subprocess.run([BASH, str(GATE), "--out", str(out)], cwd=repo, env=env, capture_output=True,
+                         text=True, stdin=subprocess.DEVNULL)
+    if sys.version_info[:2] == (3, 12):
+        assert res.returncode == 0, res.stdout + res.stderr
+    else:
+        assert res.returncode == 2 and "3.12 required" in res.stderr
+
+
+# 8. rm -rf only inside the run dir
+def test_install_refuses_to_delete_a_venv_path_outside_the_run_dir(tmp_path):
+    repo = _fake_repo(tmp_path)
+    victim = tmp_path / "somebody_elses_dir"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("precious", encoding="utf-8")
+    out = tmp_path / "out"
+    res = _run(repo, out, "--install", str(victim))
+    assert res.returncode != 0
+    assert (victim / "keep.txt").read_text(encoding="utf-8") == "precious"
+    assert "refusing to delete" in _summary(out)
 
 
 def test_ci_yml_points_at_the_in_repo_doc():
