@@ -77,7 +77,7 @@ PASSING = "def test_x():\n    assert True\n"
 
 
 def _git(cwd: Path, *args: str) -> None:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@users.noreply.github.com",
+    env = {**_clean_env(), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@users.noreply.github.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@users.noreply.github.com"}
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=env)
 
@@ -113,11 +113,16 @@ def _fake_repo(tmp: Path, beta_passes: bool = True, with_beta_tests: bool = True
     return r
 
 
+_DROPPED_ENV = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")
+
+
 def _clean_env() -> dict:
     """The environment for a nested gate run: this process's, without what an outer gate run leaves
-    behind (every GATE_* variable, BASH_ENV, ENV). This file runs inside the real gate on the GX10,
+    behind (every GATE_* and GIT_* variable, such as GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE, and BASH_ENV,
+    ENV, SHELLOPTS, BASHOPTS, PYTHONPATH, PYTHONHOME, PYTHONSTARTUP). This file runs inside the real gate on the GX10,
     which exports GATE_PY and the rest; a nested run must see only what a test sets itself."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GATE_") and k not in ("BASH_ENV", "ENV")}
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("GATE_", "GIT_")) and k not in _DROPPED_ENV}
 
 
 def _run(repo: Path, out: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -549,15 +554,27 @@ def test_a_nested_run_ignores_the_gate_environment_of_an_outer_gate(tmp_path, mo
     monkeypatch.setenv("GATE_REPO", str(tmp_path / "elsewhere"))
     monkeypatch.setenv("GATE_PYTHON_VERSION", "9.9")
     monkeypatch.setenv("BASH_ENV", str(tmp_path / "no-such-file"))
+    # a leaked git or python variable would point the nested gate at another repository or interpreter
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere" / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "elsewhere" / "index"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "no-such-dir"))
+    monkeypatch.setenv("PYTHONHOME", str(tmp_path / "no-such-home"))
+    monkeypatch.setenv("PYTHONSTARTUP", str(tmp_path / "no-such-startup.py"))
+    monkeypatch.setenv("SHELLOPTS", "xtrace")
+    monkeypatch.setenv("BASHOPTS", "extdebug")
     _bash_env_case(tmp_path)
 
 
 def test_the_clean_env_drops_gate_variables_and_startup_files(monkeypatch):
-    for k in ("GATE_PY", "GATE_TEST_MODE", "BASH_ENV", "ENV"):
+    for k in ("GATE_PY", "GATE_TEST_MODE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+              "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
         monkeypatch.setenv(k, "x")
     monkeypatch.setenv("KEEP_PROBE", "y")
     e = _clean_env()
-    assert not [k for k in e if k.startswith("GATE_")] and "BASH_ENV" not in e and "ENV" not in e
+    assert not [k for k in e if k.startswith(("GATE_", "GIT_"))]
+    for k in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
+        assert k not in e, k
     assert e["KEEP_PROBE"] == "y"
 
 
@@ -571,19 +588,12 @@ def _pyc_writer(repo: Path, rel: str, ignore: str = "__pycache__/\nscratch.tmp\n
     _commit(repo, "a suite that writes " + rel)
 
 
-def test_a_pyc_written_into_an_ignored_pycache_does_not_fail_the_tree_check(tmp_path):
-    repo = _fake_repo(tmp_path)
-    _pyc_writer(repo, "tools/__pycache__/ok.cpython-312.pyc")
-    out = tmp_path / "out"
-    res = _run(repo, out)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "tree_changed" not in _summary(out) and _summary(out).rstrip().endswith("RESULT=PASS")
-
-
 @pytest.mark.parametrize("rel,ignore", [
     ("loose.pyc", "*.pyc\n"),                                   # ignored, but not inside a __pycache__
     ("tools/__pycache__/ok.cpython-312.pyc", "scratch.tmp\n"),  # inside a __pycache__, but not ignored
     ("tools/__pycache__/notes.txt", "__pycache__/\n"),          # ignored __pycache__, but not bytecode
+    pytest.param("tools/__pycache__/ok.cpython-312.pyc\n", "__pycache__/\n",   # a trailing newline is not bytecode
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="no newline in a Windows file name")),
 ])
 def test_only_ignored_bytecode_in_a_pycache_is_excepted(tmp_path, rel, ignore):
     repo = _fake_repo(tmp_path)
@@ -591,6 +601,90 @@ def test_only_ignored_bytecode_in_a_pycache_is_excepted(tmp_path, rel, ignore):
     out = tmp_path / "out"
     assert _run(repo, out).returncode != 0
     assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+# 18b. a pyc that Python would load is audited, not ignored
+PYC_SUITE = '''\
+import os, py_compile, struct, subprocess, sys
+from pathlib import Path
+
+
+def test_x():
+    root = Path(__file__).resolve().parents[3]
+    src = root / "tools" / "mod.py"
+    cache = root / "tools" / "__pycache__"
+    cache.mkdir(parents=True, exist_ok=True)
+    pc = cache / "mod.cpython-312.pyc"
+    kind = KIND
+    mode = py_compile.PycInvalidationMode
+    if kind == "normal":
+        subprocess.run([sys.executable, "-I", "-c",
+                        "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
+                        str(src), str(pc)], check=True)
+    elif kind == "unchecked-hash":
+        py_compile.compile(str(src), cfile=str(pc), invalidation_mode=mode.UNCHECKED_HASH)
+    elif kind == "checked-hash":
+        py_compile.compile(str(src), cfile=str(pc), invalidation_mode=mode.CHECKED_HASH)
+    elif kind == "mismatched-mtime":
+        py_compile.compile(str(src), cfile=str(pc), invalidation_mode=mode.TIMESTAMP)
+        b = bytearray(pc.read_bytes())
+        b[8:12] = struct.pack("<I", (int(src.stat().st_mtime) - 100) & 0xFFFFFFFF)
+        pc.write_bytes(bytes(b))
+    elif kind == "mismatched-size":
+        py_compile.compile(str(src), cfile=str(pc), invalidation_mode=mode.TIMESTAMP)
+        b = bytearray(pc.read_bytes())
+        b[12:16] = struct.pack("<I", (src.stat().st_size + 1) & 0xFFFFFFFF)
+        pc.write_bytes(bytes(b))
+    elif kind == "sourceless":
+        pc = cache / "ghost.cpython-312.pyc"
+        py_compile.compile(str(src), cfile=str(pc), invalidation_mode=mode.TIMESTAMP)
+    elif kind == "short":
+        pc.write_bytes(b"\\x00" * 8)
+    elif kind == "symlink":
+        real = cache / "mod.cpython-311.pyc"
+        py_compile.compile(str(src), cfile=str(real), invalidation_mode=mode.TIMESTAMP)
+        if pc.is_symlink() or pc.exists():   # this suite runs twice in the stub plan (core, then its own directory)
+            pc.unlink()
+        os.symlink(real.name, pc)
+'''
+
+PYC_NAMES = {"sourceless": "ghost.cpython-312.pyc"}
+
+
+def _pyc_case(tmp_path: Path, kind: str) -> tuple:
+    repo = _fake_repo(tmp_path)
+    (repo / "tools" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        PYC_SUITE.replace("KIND", repr(kind)), encoding="utf-8")
+    _commit(repo, "a suite that writes a " + kind + " pyc")
+    out = tmp_path / "out"
+    return _run(repo, out), out
+
+
+def test_a_normal_pyc_written_by_python_dash_i_passes(tmp_path):
+    res, out = _pyc_case(tmp_path, "normal")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "tree_changed" not in _summary(out) and _summary(out).rstrip().endswith("RESULT=PASS")
+
+
+@pytest.mark.parametrize("kind", ["unchecked-hash", "checked-hash", "mismatched-mtime", "mismatched-size",
+                                  "sourceless", "short", "symlink"])
+def test_a_pyc_python_would_load_but_the_source_does_not_match_fails(tmp_path, kind):
+    if kind == "symlink":
+        probe = tmp_path / "probe"
+        try:
+            os.symlink("x", probe)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        probe.unlink()
+    res, out = _pyc_case(tmp_path, kind)
+    summary = _summary(out)
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert re.search(r"^FAIL tree_changed: ignored bytecode", summary, re.M), summary
+    assert "  differs: tools/__pycache__/" + PYC_NAMES.get(kind, "mod.cpython-312.pyc") in summary, summary
+    assert "RESULT=PASS" not in summary
+    assert (out / "tree-bytecode.txt").is_file()
 
 
 def test_a_tree_change_lists_the_paths_and_keeps_both_snapshots(tmp_path):

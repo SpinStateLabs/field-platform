@@ -79,9 +79,17 @@ files (`git status --porcelain --ignored`; the `--out` directory and the venv ar
 dirty and untracked files (sha256), so `--allow-dirty` cannot hide a rewrite; for an ignored file it compares
 size and modification time, not content. The tree snapshot is taken after the install and before the first suite
 (an editable install writes ignored `*.egg-info` into the tree). One narrow exception: an ignored
-`__pycache__/*.pyc` is not compared, because a test that starts `python -I` or `-E` writes bytecode whatever
-`PYTHONDONTWRITEBYTECODE` says. When the tree differs, `summary.txt` lists the differing paths (never contents) and the
-out directory keeps `tree-start.txt`, `tree-end.txt` and `tree-diff.txt`. A stale `summary.txt` is removed
+`<dir>/__pycache__/<mod>.<tag>.pyc` (only a path git reports as ignored, `!!`, at any depth) is not compared, because a
+test that starts `python -I` or `-E` writes bytecode whatever `PYTHONDONTWRITEBYTECODE` says. Python would load such
+a file, so each one that is new or changed during the run is audited: it must be a regular file (not a symlink, not
+in a symlinked `__pycache__`), its source `<dir>/<mod>.py` must exist, and its PEP 552 header must be timestamp-based
+(flags 0) with the source's mtime and size. A hash-based (unchecked or checked) pyc, a stale or crafted timestamp, a
+pyc with no source, or a symlink fails the run as `tree_changed` and names the path (also in `tree-bytecode.txt`).
+Not detected: a crafted pyc whose header matches its source. When the tree differs, `summary.txt` lists the
+differing paths, at most the first 50 (the rest are counted), and `tree-diff.txt` lists all of them. Output
+contents: `summary.txt` and `tree-diff.txt` hold paths only; `tree-start.txt` and `tree-end.txt` hold the sha256 of
+each dirty or untracked file and the size and mtime of each ignored file; no file content is stored. Do not share
+the out directory. A stale `summary.txt` is removed
 at the start, and any exit before the run finishes leaves `RESULT=FAIL`. Record `HEAD` and `RESULT` from the
 summary in the pull request before merging. A merge of a different commit than the `HEAD` recorded is not covered
 by the run.

@@ -42,9 +42,13 @@
 # suite, so a suite can read neither. The commit and the tree are compared at the
 # start and the end, including ignored files and the content of dirty or untracked
 # ones (the --out directory and the venv are excluded). One narrow exception: an ignored
-# __pycache__/*.pyc, which a `python -I` or `-E` child writes whatever PYTHONDONTWRITEBYTECODE says.
-# On a difference the summary names the differing paths (never contents); tree-start.txt, tree-end.txt
-# and tree-diff.txt in the out dir hold the snapshots and the full list.
+# <dir>/__pycache__/<mod>.<tag>.pyc (status "!!" only, at any depth), which a `python -I` or `-E` child
+# writes whatever PYTHONDONTWRITEBYTECODE says. It is not compared, but each one new or changed in the
+# run must be a regular file with a source <dir>/<mod>.py and a timestamp header matching it (see pyc_tool).
+# On a difference the summary names the differing paths, at most the first 50 (paths only, never file
+# contents); tree-diff.txt (every path), tree-start.txt and tree-end.txt hold the list and the snapshots:
+# paths with the sha256 of each dirty or untracked file and the size and mtime of each ignored file.
+# Do not share the out dir. A bad pyc is listed in the summary and in tree-bytecode.txt.
 set -u
 unset BASH_ENV ENV
 
@@ -146,13 +150,6 @@ while i < len(parts):
     full = os.path.normcase(os.path.abspath(os.path.join(repo, path.split(" <- ")[0])))
     if any(full == x or full.startswith(x + os.sep) for x in excl):
         continue
-    # The one narrow exception: an ignored compiled-bytecode file (<dir>/__pycache__/<name>.pyc).
-    # A suite may start `python -I` or `-E` (many tools tests do, on purpose), and those interpreters
-    # ignore PYTHONDONTWRITEBYTECODE, so they write .pyc files into ignored __pycache__ folders that
-    # the gate cannot stop; bytecode is rebuilt from the source and checked against its mtime.
-    # Every other ignored path, and any .pyc that is not ignored, is still compared.
-    if xy == "!!" and re.search(r"(^|/)__pycache__/[^/]+\.pyc$", path):
-        continue
     try:
         if os.path.islink(full):
             sig = "link:" + os.readlink(full)
@@ -175,6 +172,68 @@ while i < len(parts):
     rows.append("%s\t%s\t%s" % (xy, path, sig))
 sys.stdout.buffer.write(("\n".join(sorted(rows)) + "\n").encode("utf-8", "surrogateescape"))
 PY
+}
+
+# pyc_tool MODE [ARGS]: the one narrow exception to the ignored-file comparison, kept in one place.
+# An ignored compiled-bytecode file (<dir>/__pycache__/<mod>.<tag>.pyc, any depth, status "!!" only) is
+# left out of the comparison, because a suite may start `python -I` or `-E` (many tools tests do, on
+# purpose), and those interpreters ignore PYTHONDONTWRITEBYTECODE, so they write bytecode into ignored
+# __pycache__ folders that the gate cannot stop. Python would load such a file, so one that is new or
+# changed during the run is audited instead of ignored (mode audit): a regular file (not a symlink, not in a
+# symlinked __pycache__), its source <dir>/<mod>.py exists, and its PEP 552 header says timestamp-based
+# (flags 0) with the source's mtime and size. Anything else (unchecked-hash, checked-hash, a stale or
+# crafted timestamp, no source) fails the run. Not detected: a crafted pyc whose header matches the source.
+#   pyc_tool filter            stdin: a snapshot; stdout: the snapshot without the excepted rows
+#   pyc_tool audit REPO SNAP0  stdin: the end snapshot; stdout: "path<TAB>reason" for each bad new or changed pyc
+pyc_tool() {
+  "$BOOT_PY" -c '
+import os, re, struct, sys
+PYC = re.compile(r"(?:.*/)?__pycache__/([^/\n\r\t]+)\.pyc")   # fullmatch: no trailing newline, no tab in the path
+def parse(row):
+    sig = row.rsplit("\t", 1)[-1]
+    return row[:2], row[3:len(row) - len(sig) - 1]
+def is_pyc(row):
+    if len(row) < 5:
+        return None
+    xy, path = parse(row)
+    return PYC.fullmatch(path) if xy == "!!" else None
+def why(repo, path):
+    full = os.path.join(repo, path)
+    if os.path.islink(full):
+        return "symlink"
+    if os.path.islink(os.path.dirname(full)):
+        return "__pycache__ is a symlink"
+    if not os.path.isfile(full):
+        return "not a regular file"
+    mod = PYC.fullmatch(path).group(1).split(".")[0]
+    src = os.path.join(os.path.dirname(os.path.dirname(full)), mod + ".py")
+    if not mod or not os.path.isfile(src):
+        return "no source file"
+    with open(full, "rb") as fh:
+        head = fh.read(16)
+    if len(head) < 16:
+        return "header shorter than 16 bytes"
+    if struct.unpack("<I", head[4:8])[0] != 0:
+        return "hash-based pyc (header flags not 0)"
+    mt, size = struct.unpack("<II", head[8:16])
+    st = os.stat(src)
+    if mt != int(st.st_mtime) & 0xFFFFFFFF or size != st.st_size & 0xFFFFFFFF:
+        return "header mtime or size does not match the source"
+    return None
+rows = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\n")
+if sys.argv[1] == "filter":
+    out = [r for r in rows if r and not is_pyc(r)]
+else:
+    before = set(open(sys.argv[3], "rb").read().decode("utf-8", "surrogateescape").split("\n"))
+    out = []
+    for r in rows:
+        if r and is_pyc(r) and r not in before:
+            path = parse(r)[1]
+            w = why(sys.argv[2], path)
+            if w:
+                out.append(path + "\t" + w)
+sys.stdout.buffer.write(("\n".join(out) + "\n").encode("utf-8", "surrogateescape") if out else b"")
+' "$@"
 }
 
 # Derive the plan from ci.yml (standard library only). Lines: SUITE|name|kind|dir-or-args
@@ -450,7 +509,7 @@ done <<< "$EXPECT_NAMES"
 echo "suites_planned=$NEXPECT suites_in_summary=$NFOUND" >> "$SUMMARY"
 
 # tree_changed MESSAGE BEFORE AFTER: fail the run, keep both snapshots in the out dir and list the
-# differing paths (paths only, never file contents) in tree-diff.txt and, the first 50, in the summary.
+# differing paths (paths only; the snapshots hold hashes and stats, never contents) in tree-diff.txt and, the first 50, in the summary.
 tree_changed() {
   local msg=$1 before=$2 after=$3 paths n
   printf '%s\n' "$before" > "$OUT/tree-start.txt"; printf '%s\n' "$after" > "$OUT/tree-end.txt"
@@ -470,8 +529,28 @@ STATUS1=$(git status --porcelain 2>/dev/null | tr -d '\r')
 if [ "$SHA1" != "$SHA" ]; then echo "FAIL head_moved: HEAD was $SHA at the start and is ${SHA1:-unreadable} at the end" >> "$SUMMARY"; fail; fi
 if [ "$STATUS1" != "$STATUS0" ]; then tree_changed "git status --porcelain differs between the start and the end of the run" "$STATUS0" "$STATUS1"; fi
 if SNAP1=$(tree_snapshot 2> "$OUT/logs/snapshot1.log"); then
-  if [ "$SNAP1" != "$SNAP0" ]; then
-    tree_changed "git status --porcelain --ignored, or the content of a dirty, untracked or ignored file, differs between the start and the end of the run" "$SNAP0" "$SNAP1"
+  # The excepted ignored bytecode rows are left out of the comparison; new or changed ones are audited.
+  F0=$(printf '%s
+' "$SNAP0" | pyc_tool filter) || stop "tree_changed: the bytecode filter failed on the start snapshot"
+  F1=$(printf '%s
+' "$SNAP1" | pyc_tool filter) || stop "tree_changed: the bytecode filter failed on the end snapshot"
+  if [ "$F1" != "$F0" ]; then
+    tree_changed "git status --porcelain --ignored, or the content of a dirty, untracked or ignored file, differs between the start and the end of the run" "$F0" "$F1"
+  fi
+  printf '%s
+' "$SNAP0" > "$OUT/snap0.tmp"
+  BADPYC=$(printf '%s
+' "$SNAP1" | pyc_tool audit "$REPO" "$OUT/snap0.tmp"); rc=$?
+  rm -f "$OUT/snap0.tmp"
+  [ "$rc" = 0 ] || stop "tree_changed: the bytecode audit failed"
+  if [ -n "$BADPYC" ]; then
+    printf '%s
+' "$BADPYC" > "$OUT/tree-bytecode.txt"
+    echo "FAIL tree_changed: ignored bytecode written during the run is not a plain timestamp pyc of its own source; $(printf '%s
+' "$BADPYC" | grep -c .) path(s) (all in $OUT/tree-bytecode.txt)" >> "$SUMMARY"
+    printf '%s
+' "$BADPYC" | head -50 | tr '	' ' ' | sed 's/^/  differs: /' >> "$SUMMARY"
+    fail
   fi
 else
   echo "FAIL tree_changed: could not snapshot the tree at the end (see logs/snapshot1.log)" >> "$SUMMARY"; fail
