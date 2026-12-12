@@ -12,12 +12,16 @@ status are compared at the start and the end; (10) a stale summary never survive
 every early exit writes RESULT=FAIL; (11) a check step with more than one command line,
 or with working-directory/env/shell, fails; (12) the interpreter must be 3.12 and a venv
 outside the run dir is never deleted; (13) the root-run and tools suites run as bare
-`pytest` and the tools suite is ci.yml's two shards, not the whole directory.
+`pytest` and the tools suite is ci.yml's two shards, not the whole directory; (14) the plan's
+file descriptor (3) is closed for a suite; (15) the tree check covers ignored files and the
+content of dirty or untracked ones; (16) an interpreter other than 3.12 passes only when
+GATE_TEST_MODE=1 is also set, and the summary records both; (17) BASH_ENV and ENV are unset.
 
 Stated limit: the fake-repo runs use the current interpreter and a stub ci.yml; the real
 run on the GX10 is the gate itself, not this test. Needs bash on PATH (skips without).
 The gate demands python 3.12; this test rig runs on the CI matrix, so it sets
-GATE_PYTHON_VERSION to its own interpreter, and one test runs without it."""
+GATE_PYTHON_VERSION to its own interpreter and GATE_TEST_MODE=1, and one test runs without them.
+The descriptor test uses a bash suite (no python), so it runs on native Windows too."""
 from __future__ import annotations
 
 import os
@@ -33,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts" / "ci" / "gx10_gate.sh"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 BASH = shutil.which("bash")
-PYENV = {"GATE_PYTHON_VERSION": "%d.%d" % sys.version_info[:2]}
+PYENV = {"GATE_PYTHON_VERSION": "%d.%d" % sys.version_info[:2], "GATE_TEST_MODE": "1"}
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
 STUB_CI = r"""jobs:
@@ -346,7 +350,7 @@ def test_an_unknown_argument_and_a_wrong_python_write_a_failing_summary(tmp_path
     assert _run(repo, out, "--bogus").returncode == 2
     assert "RESULT=PASS" not in _summary(out) and "RESULT=FAIL" in _summary(out)
     (out / "summary.txt").write_text("RESULT=PASS\n", encoding="utf-8")
-    res = _run(repo, out, env={"GATE_PYTHON_VERSION": "2.7"})
+    res = _run(repo, out, env={"GATE_PYTHON_VERSION": "2.7", "GATE_TEST_MODE": "1"})
     assert res.returncode == 2
     assert "RESULT=FAIL" in _summary(out) and "2.7 required" in _summary(out)
 
@@ -356,6 +360,7 @@ def test_the_default_python_requirement_is_3_12(tmp_path):
     out = tmp_path / "out"
     env = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable}
     env.pop("GATE_PYTHON_VERSION", None)
+    env.pop("GATE_TEST_MODE", None)
     res = subprocess.run([BASH, str(GATE), "--out", str(out)], cwd=repo, env=env, capture_output=True,
                          text=True, stdin=subprocess.DEVNULL)
     if sys.version_info[:2] == (3, 12):
@@ -382,3 +387,145 @@ def test_ci_yml_points_at_the_in_repo_doc():
     assert "comms/GO-LIVE-LOOP.md" not in text
     assert "docs/runbooks/merge-gate.md" in text
     assert (ROOT / "docs" / "runbooks" / "merge-gate.md").is_file()
+
+
+# 14. the plan's descriptor (3) is closed for a suite: a bash suite that can read it fails
+def test_a_suite_cannot_read_the_plan_descriptor(tmp_path):
+    repo = _fake_repo(tmp_path, ci=STUB_CI.replace(
+        "      - name: Vendored field-agent templates in sync\n        run: python tools/ok.py\n",
+        "      - name: Vendored field-agent templates in sync\n        run: bash tools/fd3.sh\n"))
+    (repo / "tools" / "fd3.sh").write_text(
+        "#!/usr/bin/env bash\nif read -r -u 3 line 2>/dev/null; then echo \"read the plan: $line\"; exit 7; fi\nexit 0\n",
+        encoding="utf-8", newline="\n")
+    _commit(repo, "a check that reads fd 3")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert re.search(r"^PASS verify_sync rc=0 ", summary, re.M), summary
+    assert "read the plan" not in (out / "logs" / "verify_sync.log").read_text(encoding="utf-8")
+    assert re.search(r"suites_planned=(\d+) suites_in_summary=\1\b", summary)
+
+
+# 15. the tree check covers ignored files and file content
+def _writer(repo: Path, rel: str, text: str) -> None:
+    """Make services/alpha's suite rewrite repo/<rel> with text, then commit the suite."""
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "from pathlib import Path\n\n\ndef test_x():\n"
+        f"    (Path(__file__).resolve().parents[3] / {rel!r}).write_text({text!r})\n", encoding="utf-8")
+    _commit(repo, "a suite that rewrites " + rel)
+
+
+def test_a_gitignored_file_written_during_the_run_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text("scratch.tmp\n", encoding="utf-8")
+    _writer(repo, "scratch.tmp", "x")
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+def test_a_gitignored_file_rewritten_during_the_run_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text("scratch.tmp\n", encoding="utf-8")
+    _writer(repo, "scratch.tmp", "after!")
+    (repo / "scratch.tmp").write_text("b", encoding="utf-8")
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+def test_an_untracked_file_rewritten_under_allow_dirty_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    _writer(repo, "stray.txt", "y")
+    (repo / "stray.txt").write_text("x", encoding="utf-8")   # untracked; the status line stays `?? stray.txt`
+    out = tmp_path / "out"
+    assert _run(repo, out, "--allow-dirty").returncode != 0
+    assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+def test_a_modified_tracked_file_rewritten_under_allow_dirty_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    _writer(repo, "tools/ok.py", "# after\n")
+    (repo / "tools" / "ok.py").write_text("# before\n", encoding="utf-8")   # ` M tools/ok.py` at the start
+    out = tmp_path / "out"
+    assert _run(repo, out, "--allow-dirty").returncode != 0
+    assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+def test_an_unchanged_dirty_and_ignored_tree_passes_and_an_ignored_out_dir_is_left_out(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text("gate-out/\nscratch.tmp\n", encoding="utf-8")
+    _commit(repo, "ignore")
+    (repo / "scratch.tmp").write_text("a", encoding="utf-8")
+    (repo / "stray.txt").write_text("x", encoding="utf-8")
+    out = repo / "gate-out"
+    res = _run(repo, out, "--allow-dirty")
+    assert res.returncode == 0, res.stdout + res.stderr + _summary(out)
+    assert _summary(out).rstrip().endswith("RESULT=PASS")
+
+
+# 16. an interpreter other than 3.12 never passes outside the test rig
+def _fake_py(tmp: Path, version: str = "3.99") -> Path:
+    """A python wrapper that reports `version` to the gate's version probe and is python otherwise."""
+    w = tmp / "pyfake"
+    w.write_text("#!/usr/bin/env bash\ncase \"$*\" in *'sys.version_info[:2]'*) echo " + version + "; exit 0;; esac\n"
+                 f"exec '{Path(sys.executable).as_posix()}' \"$@\"\n", encoding="utf-8", newline="\n")
+    w.chmod(0o755)
+    return w
+
+
+def test_a_python_version_override_without_test_mode_fails(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    e = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": _fake_py(tmp_path).as_posix(),
+         "GATE_PYTHON_VERSION": "3.99"}
+    e.pop("GATE_TEST_MODE", None)
+    res = subprocess.run([BASH, str(GATE), "--out", str(out)], cwd=repo, env=e, capture_output=True,
+                         text=True, stdin=subprocess.DEVNULL)
+    summary = _summary(out)
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert "RESULT=PASS" not in summary and "RESULT=FAIL" in summary
+    assert "GATE_TEST_MODE" in summary
+
+
+def test_a_python_version_override_with_test_mode_passes_and_the_summary_records_both(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    res = _run(repo, out, env={"GATE_PYTHON": _fake_py(tmp_path).as_posix(), "GATE_PYTHON_VERSION": "3.99",
+                               "GATE_TEST_MODE": "1"})
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert "python_required=3.99" in summary and "test_mode=1" in summary
+    assert summary.rstrip().endswith("RESULT=PASS")
+
+
+def test_the_summary_records_test_mode_off_for_a_real_run(tmp_path):
+    repo = _fake_repo(tmp_path)
+    out = tmp_path / "out"
+    env = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": _fake_py(tmp_path, "3.12").as_posix()}
+    env.pop("GATE_PYTHON_VERSION", None)
+    env.pop("GATE_TEST_MODE", None)
+    res = subprocess.run([BASH, str(GATE), "--out", str(out)], cwd=repo, env=env, capture_output=True,
+                         text=True, stdin=subprocess.DEVNULL)
+    summary = _summary(out)
+    assert res.returncode == 0, res.stdout + res.stderr + summary
+    assert "python_required=3.12" in summary and "test_mode=0" in summary
+    assert summary.rstrip().endswith("RESULT=PASS")
+
+
+# 17. BASH_ENV and ENV do not reach a suite's or check's shell
+def test_bash_env_does_not_end_a_check_early(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / "tools" / "ok.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    _commit(repo, "checks that fail")
+    hook = tmp_path / "hook.sh"
+    # GATE_PY is exported only after the gate's own startup, so the gate itself is not stopped by this
+    # file; a child `bash -e -c` would be, and would report rc=0 for a check that never ran.
+    hook.write_text('[ -n "${GATE_PY:-}" ] && exit 0\n', encoding="utf-8", newline="\n")
+    out = tmp_path / "out"
+    res = _run(repo, out, env={"BASH_ENV": hook.as_posix(), "ENV": hook.as_posix()})
+    summary = _summary(out)
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert re.search(r"^FAIL verify_sync rc=1 ", summary, re.M), summary
+    assert "RESULT=PASS" not in summary

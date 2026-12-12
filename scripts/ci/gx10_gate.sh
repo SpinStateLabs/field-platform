@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Pre-merge GX10 gate (owner decision 2026-11-22; docs/runbooks/merge-gate.md).
 #
-# Pull requests run no GitHub CI. A change merges only after this script exits 0
-# on the exact commit, on the GX10. The suite list is read from
+# Pull requests run no GitHub CI. A change merges only after this script has run on
+# the exact commit, on the GX10, and its summary.txt ends in RESULT=PASS with the
+# matching HEAD= (never on the exit status alone). The suite list is read from
 # .github/workflows/ci.yml at the checked-out commit, not copied here, so a suite
 # added to ci.yml is run here too. Fail closed: any failed suite or check, a suite
 # that collects no passing test, a failed install, a dirty tree, an empty plan, a
@@ -29,13 +30,25 @@
 #               records them); the tree must still be unchanged at the end.
 #   --list      print the derived plan and exit 0; runs nothing.
 # Env: GATE_REPO (repo root; default: this script's repo), GATE_PYTHON (bootstrap
-#      python), GATE_PYTHON_VERSION (required major.minor; default 3.12; the test
-#      rig of this script sets it to its own interpreter).
+#      python), GATE_PYTHON_VERSION (required major.minor; default 3.12) and
+#      GATE_TEST_MODE (set to 1 only by the test rig of this script). A
+#      GATE_PYTHON_VERSION other than 3.12 without GATE_TEST_MODE=1 makes the run
+#      RESULT=FAIL; with both set the run may pass, and the summary records
+#      python_required= and test_mode=1, so a test-rig PASS is never a merge PASS.
+#      BASH_ENV and ENV are unset at the top, so no ambient startup file runs in a
+#      suite's or check's shell; run the gate itself with `env -u BASH_ENV -u ENV`
+#      because bash reads BASH_ENV before this script's first line.
+# Isolation: stdin is /dev/null and the plan's file descriptor (3) is closed for every
+# suite, so a suite can read neither. The commit and the tree are compared at the
+# start and the end, including ignored files and the content of dirty or untracked
+# ones (the --out directory and the venv are excluded).
 set -u
+unset BASH_ENV ENV
 
 REPO=${GATE_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 BOOT_PY=${GATE_PYTHON:-$(command -v python3.12 || command -v python3 || command -v python)}
 REQ_PY=${GATE_PYTHON_VERSION:-3.12}
+TEST_MODE=0; [ "${GATE_TEST_MODE:-}" = 1 ] && TEST_MODE=1
 INSTALL=0; VENV=""; OUT=""; ALLOW_DIRTY=0; LIST=0
 
 # First pass: find --out and --list so every later exit can write the summary.
@@ -82,6 +95,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+if [ "$REQ_PY" != 3.12 ] && [ "$TEST_MODE" != 1 ]; then
+  abort "GATE_PYTHON_VERSION=$REQ_PY is not 3.12 and GATE_TEST_MODE=1 is not set; only the gate's own test rig may relax the interpreter"
+fi
 CI_YML="$REPO/.github/workflows/ci.yml"
 [ -f "$CI_YML" ] || abort "$CI_YML not found"
 [ -n "$BOOT_PY" ] || abort "no python found"
@@ -91,6 +107,65 @@ GOT_PY=$("$BOOT_PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/de
 [ "$GOT_PY" = "$REQ_PY" ] || abort "python ${GOT_PY:-unknown} found, $REQ_PY required (set GATE_PYTHON to a $REQ_PY interpreter)"
 STATUS0=$(git status --porcelain 2>/dev/null | tr -d '\r')
 DIRTY=$(printf '%s\n' "$STATUS0" | grep -c . || true)
+
+# tree_snapshot: one line per path git reports as changed, untracked or ignored (standard
+# library only): status, path, and a signature. Dirty and untracked files are signed by the
+# sha256 of their content (so a rewrite that leaves the status line alone is seen); ignored
+# files by size and mtime (so a large ignored tree is not read). The --out directory and the
+# venv are left out: the gate writes there itself.
+tree_snapshot() {
+  "$BOOT_PY" - "$REPO" "$OUT" "${VENV:-}" <<'PY'
+import hashlib, os, subprocess, sys
+repo = os.path.realpath(sys.argv[1])
+excl = []
+for p in sys.argv[2:]:
+    if not p:
+        continue
+    rp = os.path.realpath(p)
+    try:
+        if rp != repo and os.path.commonpath([rp, repo]) == repo:
+            excl.append(os.path.normcase(rp))
+    except ValueError:
+        pass
+raw = subprocess.run(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "-z"],
+                     cwd=repo, capture_output=True, check=True).stdout
+parts = raw.split(b"\0")
+rows, i = [], 0
+while i < len(parts):
+    e = parts[i]
+    i += 1
+    if len(e) < 4:
+        continue
+    xy, path = e[:2].decode("ascii", "replace"), e[3:].decode("utf-8", "surrogateescape")
+    if "R" in xy or "C" in xy:   # -z: the original path follows as its own entry
+        path += " <- " + parts[i].decode("utf-8", "surrogateescape")
+        i += 1
+    full = os.path.normcase(os.path.abspath(os.path.join(repo, path.split(" <- ")[0])))
+    if any(full == x or full.startswith(x + os.sep) for x in excl):
+        continue
+    try:
+        if os.path.islink(full):
+            sig = "link:" + os.readlink(full)
+        elif os.path.isfile(full):
+            if xy == "!!":
+                st = os.stat(full)
+                sig = "stat:%d:%d" % (st.st_size, st.st_mtime_ns)
+            else:
+                h = hashlib.sha256()
+                with open(full, "rb") as fh:
+                    for blk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(blk)
+                sig = "sha256:" + h.hexdigest()
+        elif os.path.isdir(full):
+            sig = "dir"
+        else:
+            sig = "absent"
+    except OSError as err:
+        sig = "unreadable:" + type(err).__name__
+    rows.append("%s\t%s\t%s" % (xy, path, sig))
+sys.stdout.buffer.write(("\n".join(sorted(rows)) + "\n").encode("utf-8", "surrogateescape"))
+PY
+}
 
 # Derive the plan from ci.yml (standard library only). Lines: SUITE|name|kind|dir-or-args
 plan() {
@@ -242,7 +317,7 @@ if [ "$LIST" = 1 ]; then echo "$PLAN"; exit 0; fi
 [ -n "$PLAN" ] || abort "empty plan"
 EXPECT_NAMES=$(printf '%s\n' "$PLAN" | awk -F'|' '$1 == "SUITE" { print $2 }')
 
-{ echo "HEAD=$SHA"; echo "started=$(date -u +%FT%TZ)"; echo "dirty_files=$DIRTY"; echo "python_required=$REQ_PY"; } >> "$SUMMARY"
+{ echo "HEAD=$SHA"; echo "started=$(date -u +%FT%TZ)"; echo "dirty_files=$DIRTY"; echo "python_required=$REQ_PY"; echo "test_mode=$TEST_MODE"; } >> "$SUMMARY"
 FAILS=0
 fail() { FAILS=$((FAILS + 1)); }
 
@@ -302,6 +377,9 @@ else
   echo "install skipped (python on PATH: $("$PY" -V 2>&1))" >> "$SUMMARY"
 fi
 [ -n "${PYBIN:-}" ] && export PATH="$PYBIN:$PATH"
+# Taken after the install (an editable install writes ignored egg-info into the tree) and
+# before the first suite. A snapshot that cannot be taken fails the run: no guessing.
+SNAP0=$(tree_snapshot 2> "$OUT/logs/snapshot0.log") || stop "tree_snapshot: could not snapshot the tree at the start (see logs/snapshot0.log)"
 # No pytest cache: a suite must not leave files in the tree, and the end-of-run tree check relies on it.
 export CI=true PYTHONDONTWRITEBYTECODE=1 GATE_PY="$PY" PYTEST_ADDOPTS="-p no:cacheprovider"
 
@@ -327,9 +405,9 @@ record() { # name rc secs kind logfile
   [ "$verdict" = FAIL ] && fail
   return 0
 }
-run() { # name kind cmd...   (stdin is /dev/null: a suite cannot read the plan)
+run() { # name kind cmd...   (stdin is /dev/null and fd 3, the plan, is closed: a suite cannot read the plan)
   local n=$1 kind=$2 log=$OUT/logs/$1.log s rc; shift 2
-  s=$(date +%s); ( "$@" ) > "$log" 2>&1 < /dev/null; rc=$?
+  s=$(date +%s); ( "$@" ) > "$log" 2>&1 < /dev/null 3<&-; rc=$?
   record "$n" "$rc" "$(( $(date +%s) - s ))" "$kind" "$log"
 }
 
@@ -366,6 +444,13 @@ SHA1=$(git rev-parse HEAD 2>/dev/null) || SHA1=""
 STATUS1=$(git status --porcelain 2>/dev/null | tr -d '\r')
 if [ "$SHA1" != "$SHA" ]; then echo "FAIL head_moved: HEAD was $SHA at the start and is ${SHA1:-unreadable} at the end" >> "$SUMMARY"; fail; fi
 if [ "$STATUS1" != "$STATUS0" ]; then echo "FAIL tree_changed: git status --porcelain differs between the start and the end of the run" >> "$SUMMARY"; fail; fi
+if SNAP1=$(tree_snapshot 2> "$OUT/logs/snapshot1.log"); then
+  if [ "$SNAP1" != "$SNAP0" ]; then
+    echo "FAIL tree_changed: git status --porcelain --ignored, or the content of a dirty, untracked or ignored file, differs between the start and the end of the run" >> "$SUMMARY"; fail
+  fi
+else
+  echo "FAIL tree_changed: could not snapshot the tree at the end (see logs/snapshot1.log)" >> "$SUMMARY"; fail
+fi
 
 echo "finished=$(date -u +%FT%TZ)" >> "$SUMMARY"
 finish
