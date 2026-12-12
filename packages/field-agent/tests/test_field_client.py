@@ -30,7 +30,9 @@ from pathlib import Path
 
 import field_agent
 from field_agent import field_client as fc_mod
-from field_agent.field_client import Blocked, Escalated, FieldClient, Halted, Unmetered
+from datetime import datetime, timedelta, timezone
+
+from field_agent.field_client import Blocked, Escalated, FieldClient, FieldClientError, Halted, Unmetered
 from tests.conftest import AGENT_ID
 
 SECRET, TOKEN = "fake-shared-secret", "fake-token-id"
@@ -244,11 +246,12 @@ class _Resp:
 
 
 class InProcessEstate:
-    """A urllib-style opener that routes /sentinel, /governor and /killswitch to
+    """A urllib-style opener that routes /sentinel, /governor, /killswitch and /ledger to
     the stack's real apps, never follows a redirect, and records every call."""
 
     def __init__(self, stack):
-        self.apps = {"/sentinel": stack.sentinel, "/governor": stack.governor, "/killswitch": stack.killswitch}
+        self.apps = {"/sentinel": stack.sentinel, "/governor": stack.governor, "/killswitch": stack.killswitch,
+                     "/ledger": stack.ledger}
         self.seen = []
 
     def __call__(self, req, timeout=None):
@@ -257,7 +260,7 @@ class InProcessEstate:
         prefix, _, rest = url.path[1:].partition("/")
         app = self.apps[f"/{prefix}"]
         self.seen.append((req.get_method(), url.path))
-        r = app.request(req.get_method(), f"/{rest}", content=req.data,
+        r = app.request(req.get_method(), f"/{rest}" + (f"?{url.query}" if url.query else ""), content=req.data,
                         headers=dict(req.header_items()), follow_redirects=False)
         if r.status_code >= 300:
             hdrs = email.message.Message()
@@ -347,3 +350,58 @@ def test_contract_rule1_out_of_scope_blocks(stack):
         raise AssertionError("expected Blocked")
     except Blocked as exc:
         assert exc.verdict.decision == "BLOCK" and exc.verdict.clause_id == "D.scope"
+
+
+def test_contract_estate_usage_against_the_real_ledger_reads_with_cache_counts_not_computable(stack):
+    """C-W7-09 finding, ruled by ADR-0180 P7a (Don 2026-12-12, "b for now."). The real spend-governor does not write
+    ``payload.cache_read_tokens`` or any cache-write count at this commit (``spend_governor/api.py``, ``usage_payload``:
+    event_id, model, input_tokens, output_tokens, cost_units, price_book, note). The reader used to refuse the whole
+    read; it now returns the record with the cache-read count None (not computable): no zero is assumed and no cost
+    figure is made from it. This test holds both halves: the governor still does not write the count (it fails when
+    the governor gains the field, ledger schema change shipped after its readers, ADR-0179 F4, so the reader can be
+    made to require it again), and the real read returns records, not an error."""
+    token = stack.mint_token()
+    stack.set_cap()
+    c, estate = _client(stack, token=token)
+    c.report_usage("claude-haiku-4-5", 1000, 200, 30, "contract note that must never be read")
+    ev = stack.events("usage.recorded")[-1]
+    assert {"event_type", "agent_id", "ts", "hash"} <= set(ev)
+    assert {"model", "input_tokens", "output_tokens", "event_id"} <= set(ev["payload"])
+    assert "cache_read_tokens" not in ev["payload"]            # the gap
+    now = datetime.now(timezone.utc)
+    recs = c.estate_usage(now - timedelta(hours=1), now + timedelta(hours=1))
+    assert [(r.agent_id, r.model, r.input_tokens, r.output_tokens, r.cache_read_tokens) for r in recs] ==         [(AGENT_ID, "claude-haiku-4-5", 1000, 200, None)]
+    r = recs[0]
+    assert r.cache_read_not_computable and r.ff_p2
+    assert r.not_computable == ("ADR-0180 P7a: cache reads not recorded", "FF-P2: cache writes not recorded")
+    assert "contract note" not in repr(recs)
+    assert c.estate_usage(now - timedelta(hours=3), now - timedelta(hours=2)) == []
+    assert ("GET", "/ledger/events") in estate.seen
+    assert estate.count("/sentinel/check") == 0                # a read asks no verdict: the caller guards it first
+
+
+def test_contract_estate_usage_reads_a_real_ledger_event_with_the_count_supplied(stack):
+    """The rest of the real event already matches the reader: a real ledger served by the real app, with the one
+    missing count supplied by an estate that writes it, reads back as a UsageRecord (window filter included)."""
+    token = stack.mint_token()
+    stack.set_cap()
+    c, estate = _client(stack, token=token)
+    c.report_usage("claude-haiku-4-5", 1000, 200, 30, "n")
+    real = estate.apps["/ledger"]
+    served = []
+
+    def with_count(req, timeout=None):
+        resp = estate(req, timeout)
+        body = json.loads(resp.read())
+        for ev in body:
+            ev["payload"]["cache_read_tokens"] = 30
+        served.append(len(body))
+        return _Resp(200, json.dumps(body).encode())
+
+    c2 = FieldClient(ESTATE, AGENT_ID, token, opener=with_count)
+    now = datetime.now(timezone.utc)
+    recs = c2.estate_usage(now - timedelta(hours=1), now + timedelta(hours=1))
+    assert [(r.agent_id, r.model, r.input_tokens, r.output_tokens, r.cache_read_tokens) for r in recs] ==         [(AGENT_ID, "claude-haiku-4-5", 1000, 200, 30)]
+    assert recs[0].ff_p2 and not recs[0].cache_read_not_computable and "note" not in repr(recs)
+    assert c2.estate_usage(now - timedelta(hours=3), now - timedelta(hours=2)) == []
+    assert served and real is stack.ledger
