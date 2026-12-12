@@ -78,7 +78,10 @@ all fail it. The commit and the working tree are checked at the start and again 
 files (`git status --porcelain --ignored`; the `--out` directory and the venv are left out) and the content of
 dirty and untracked files (sha256), so `--allow-dirty` cannot hide a rewrite; for an ignored file it compares
 size and modification time, not content. The tree snapshot is taken after the install and before the first suite
-(an editable install writes ignored `*.egg-info` into the tree). A stale `summary.txt` is removed
+(an editable install writes ignored `*.egg-info` into the tree). One narrow exception: an ignored
+`__pycache__/*.pyc` is not compared, because a test that starts `python -I` or `-E` writes bytecode whatever
+`PYTHONDONTWRITEBYTECODE` says. When the tree differs, `summary.txt` lists the differing paths (never contents) and the
+out directory keeps `tree-start.txt`, `tree-end.txt` and `tree-diff.txt`. A stale `summary.txt` is removed
 at the start, and any exit before the run finishes leaves `RESULT=FAIL`. Record `HEAD` and `RESULT` from the
 summary in the pull request before merging. A merge of a different commit than the `HEAD` recorded is not covered
 by the run.

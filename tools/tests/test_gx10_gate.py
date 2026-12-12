@@ -113,8 +113,15 @@ def _fake_repo(tmp: Path, beta_passes: bool = True, with_beta_tests: bool = True
     return r
 
 
+def _clean_env() -> dict:
+    """The environment for a nested gate run: this process's, without what an outer gate run leaves
+    behind (every GATE_* variable, BASH_ENV, ENV). This file runs inside the real gate on the GX10,
+    which exports GATE_PY and the rest; a nested run must see only what a test sets itself."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GATE_") and k not in ("BASH_ENV", "ENV")}
+
+
 def _run(repo: Path, out: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
-    e = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable, **PYENV, **(env or {})}
+    e = {**_clean_env(), "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable, **PYENV, **(env or {})}
     return subprocess.run([BASH, str(GATE), "--out", str(out), *extra], cwd=repo, env=e,
                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
@@ -124,7 +131,7 @@ def _summary(out: Path) -> str:
 
 
 def test_plan_is_derived_from_ci_yml():
-    env = {**os.environ, "GATE_PYTHON": sys.executable, **PYENV}
+    env = {**_clean_env(), "GATE_PYTHON": sys.executable, **PYENV}
     plan = subprocess.run([BASH, str(GATE), "--list"], cwd=ROOT, env=env, capture_output=True, text=True)
     assert plan.returncode == 0, plan.stderr
     text = CI.read_text(encoding="utf-8")
@@ -358,7 +365,7 @@ def test_an_unknown_argument_and_a_wrong_python_write_a_failing_summary(tmp_path
 def test_the_default_python_requirement_is_3_12(tmp_path):
     repo = _fake_repo(tmp_path)
     out = tmp_path / "out"
-    env = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable}
+    env = {**_clean_env(), "GATE_REPO": str(repo), "GATE_PYTHON": sys.executable}
     env.pop("GATE_PYTHON_VERSION", None)
     env.pop("GATE_TEST_MODE", None)
     res = subprocess.run([BASH, str(GATE), "--out", str(out)], cwd=repo, env=env, capture_output=True,
@@ -478,7 +485,7 @@ def _fake_py(tmp: Path, version: str = "3.99") -> Path:
 def test_a_python_version_override_without_test_mode_fails(tmp_path):
     repo = _fake_repo(tmp_path)
     out = tmp_path / "out"
-    e = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": _fake_py(tmp_path).as_posix(),
+    e = {**_clean_env(), "GATE_REPO": str(repo), "GATE_PYTHON": _fake_py(tmp_path).as_posix(),
          "GATE_PYTHON_VERSION": "3.99"}
     e.pop("GATE_TEST_MODE", None)
     res = subprocess.run([BASH, str(GATE), "--out", str(out)], cwd=repo, env=e, capture_output=True,
@@ -503,7 +510,7 @@ def test_a_python_version_override_with_test_mode_passes_and_the_summary_records
 def test_the_summary_records_test_mode_off_for_a_real_run(tmp_path):
     repo = _fake_repo(tmp_path)
     out = tmp_path / "out"
-    env = {**os.environ, "GATE_REPO": str(repo), "GATE_PYTHON": _fake_py(tmp_path, "3.12").as_posix()}
+    env = {**_clean_env(), "GATE_REPO": str(repo), "GATE_PYTHON": _fake_py(tmp_path, "3.12").as_posix()}
     env.pop("GATE_PYTHON_VERSION", None)
     env.pop("GATE_TEST_MODE", None)
     res = subprocess.run([BASH, str(GATE), "--out", str(out)], cwd=repo, env=env, capture_output=True,
@@ -515,7 +522,7 @@ def test_the_summary_records_test_mode_off_for_a_real_run(tmp_path):
 
 
 # 17. BASH_ENV and ENV do not reach a suite's or check's shell
-def test_bash_env_does_not_end_a_check_early(tmp_path):
+def _bash_env_case(tmp_path):
     repo = _fake_repo(tmp_path)
     (repo / "tools" / "ok.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
     _commit(repo, "checks that fail")
@@ -529,3 +536,83 @@ def test_bash_env_does_not_end_a_check_early(tmp_path):
     assert res.returncode != 0, res.stdout + res.stderr
     assert re.search(r"^FAIL verify_sync rc=1 ", summary, re.M), summary
     assert "RESULT=PASS" not in summary
+
+
+def test_bash_env_does_not_end_a_check_early(tmp_path):
+    _bash_env_case(tmp_path)
+
+
+def test_a_nested_run_ignores_the_gate_environment_of_an_outer_gate(tmp_path, monkeypatch):
+    """Inside the real gate, GATE_PY and the other GATE_* variables are exported to the suite that runs
+    this file (the GX10 run of PR 1474 failed on it); the rig must not pass them on to the nested gate."""
+    monkeypatch.setenv("GATE_PY", sys.executable)
+    monkeypatch.setenv("GATE_REPO", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("GATE_PYTHON_VERSION", "9.9")
+    monkeypatch.setenv("BASH_ENV", str(tmp_path / "no-such-file"))
+    _bash_env_case(tmp_path)
+
+
+def test_the_clean_env_drops_gate_variables_and_startup_files(monkeypatch):
+    for k in ("GATE_PY", "GATE_TEST_MODE", "BASH_ENV", "ENV"):
+        monkeypatch.setenv(k, "x")
+    monkeypatch.setenv("KEEP_PROBE", "y")
+    e = _clean_env()
+    assert not [k for k in e if k.startswith("GATE_")] and "BASH_ENV" not in e and "ENV" not in e
+    assert e["KEEP_PROBE"] == "y"
+
+
+# 18. the tree check: bytecode in an ignored __pycache__ is the one narrow exception; a change is reported by path
+def _pyc_writer(repo: Path, rel: str, ignore: str = "__pycache__/\nscratch.tmp\n") -> None:
+    (repo / ".gitignore").write_text(ignore, encoding="utf-8")
+    (repo / "services" / "alpha" / "tests" / "test_x.py").write_text(
+        "from pathlib import Path\n\n\ndef test_x():\n"
+        f"    p = Path(__file__).resolve().parents[3] / {rel!r}\n"
+        "    p.parent.mkdir(parents=True, exist_ok=True)\n    p.write_bytes(b'bytecode')\n", encoding="utf-8")
+    _commit(repo, "a suite that writes " + rel)
+
+
+def test_a_pyc_written_into_an_ignored_pycache_does_not_fail_the_tree_check(tmp_path):
+    repo = _fake_repo(tmp_path)
+    _pyc_writer(repo, "tools/__pycache__/ok.cpython-312.pyc")
+    out = tmp_path / "out"
+    res = _run(repo, out)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "tree_changed" not in _summary(out) and _summary(out).rstrip().endswith("RESULT=PASS")
+
+
+@pytest.mark.parametrize("rel,ignore", [
+    ("loose.pyc", "*.pyc\n"),                                   # ignored, but not inside a __pycache__
+    ("tools/__pycache__/ok.cpython-312.pyc", "scratch.tmp\n"),  # inside a __pycache__, but not ignored
+    ("tools/__pycache__/notes.txt", "__pycache__/\n"),          # ignored __pycache__, but not bytecode
+])
+def test_only_ignored_bytecode_in_a_pycache_is_excepted(tmp_path, rel, ignore):
+    repo = _fake_repo(tmp_path)
+    _pyc_writer(repo, rel, ignore)
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    assert re.search(r"^FAIL tree_changed", _summary(out), re.M)
+
+
+def test_a_tree_change_lists_the_paths_and_keeps_both_snapshots(tmp_path):
+    repo = _fake_repo(tmp_path)
+    (repo / ".gitignore").write_text("scratch.tmp\n", encoding="utf-8")
+    _writer(repo, "scratch.tmp", "SECRET-CONTENT-MARKER")
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    summary = _summary(out)
+    assert re.search(r"^FAIL tree_changed: .*; 1 path\(s\) differ", summary, re.M), summary
+    assert "  differs: scratch.tmp" in summary
+    assert (out / "tree-diff.txt").read_text(encoding="utf-8").split() == ["scratch.tmp"]
+    for name in ("tree-start.txt", "tree-end.txt"):
+        assert (out / name).is_file()
+    assert "SECRET-CONTENT-MARKER" not in summary + (out / "tree-end.txt").read_text(encoding="utf-8")
+
+
+def test_a_status_change_also_lists_its_path(tmp_path):
+    repo = _fake_repo(tmp_path)
+    _writer(repo, "left_behind.txt", "x")
+    out = tmp_path / "out"
+    assert _run(repo, out).returncode != 0
+    summary = _summary(out)
+    assert "  differs: left_behind.txt" in summary, summary
+    assert (out / "tree-diff.txt").read_text(encoding="utf-8").split() == ["left_behind.txt"]

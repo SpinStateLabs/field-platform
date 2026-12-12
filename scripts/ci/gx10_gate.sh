@@ -41,7 +41,10 @@
 # Isolation: stdin is /dev/null and the plan's file descriptor (3) is closed for every
 # suite, so a suite can read neither. The commit and the tree are compared at the
 # start and the end, including ignored files and the content of dirty or untracked
-# ones (the --out directory and the venv are excluded).
+# ones (the --out directory and the venv are excluded). One narrow exception: an ignored
+# __pycache__/*.pyc, which a `python -I` or `-E` child writes whatever PYTHONDONTWRITEBYTECODE says.
+# On a difference the summary names the differing paths (never contents); tree-start.txt, tree-end.txt
+# and tree-diff.txt in the out dir hold the snapshots and the full list.
 set -u
 unset BASH_ENV ENV
 
@@ -115,7 +118,7 @@ DIRTY=$(printf '%s\n' "$STATUS0" | grep -c . || true)
 # venv are left out: the gate writes there itself.
 tree_snapshot() {
   "$BOOT_PY" - "$REPO" "$OUT" "${VENV:-}" <<'PY'
-import hashlib, os, subprocess, sys
+import hashlib, os, re, subprocess, sys
 repo = os.path.realpath(sys.argv[1])
 excl = []
 for p in sys.argv[2:]:
@@ -142,6 +145,13 @@ while i < len(parts):
         i += 1
     full = os.path.normcase(os.path.abspath(os.path.join(repo, path.split(" <- ")[0])))
     if any(full == x or full.startswith(x + os.sep) for x in excl):
+        continue
+    # The one narrow exception: an ignored compiled-bytecode file (<dir>/__pycache__/<name>.pyc).
+    # A suite may start `python -I` or `-E` (many tools tests do, on purpose), and those interpreters
+    # ignore PYTHONDONTWRITEBYTECODE, so they write .pyc files into ignored __pycache__ folders that
+    # the gate cannot stop; bytecode is rebuilt from the source and checked against its mtime.
+    # Every other ignored path, and any .pyc that is not ignored, is still compared.
+    if xy == "!!" and re.search(r"(^|/)__pycache__/[^/]+\.pyc$", path):
         continue
     try:
         if os.path.islink(full):
@@ -439,14 +449,29 @@ while IFS= read -r n; do
 done <<< "$EXPECT_NAMES"
 echo "suites_planned=$NEXPECT suites_in_summary=$NFOUND" >> "$SUMMARY"
 
+# tree_changed MESSAGE BEFORE AFTER: fail the run, keep both snapshots in the out dir and list the
+# differing paths (paths only, never file contents) in tree-diff.txt and, the first 50, in the summary.
+tree_changed() {
+  local msg=$1 before=$2 after=$3 paths n
+  printf '%s\n' "$before" > "$OUT/tree-start.txt"; printf '%s\n' "$after" > "$OUT/tree-end.txt"
+  paths=$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed -n 's/^[<>] //p' \
+    | awk -F'\t' 'NF >= 3 { print $2; next } { print substr($0, 4) }' | sort -u)
+  printf '%s\n' "$paths" > "$OUT/tree-diff.txt"
+  n=$(printf '%s\n' "$paths" | grep -c . || true)
+  echo "FAIL tree_changed: $msg; $n path(s) differ (all in $OUT/tree-diff.txt; snapshots in tree-start.txt and tree-end.txt)" >> "$SUMMARY"
+  printf '%s\n' "$paths" | grep . | head -50 | sed 's/^/  differs: /' >> "$SUMMARY"
+  [ "$n" -le 50 ] || echo "  differs: ... and $((n - 50)) more" >> "$SUMMARY"
+  fail
+}
+
 # The commit and the tree must be what they were at the start.
 SHA1=$(git rev-parse HEAD 2>/dev/null) || SHA1=""
 STATUS1=$(git status --porcelain 2>/dev/null | tr -d '\r')
 if [ "$SHA1" != "$SHA" ]; then echo "FAIL head_moved: HEAD was $SHA at the start and is ${SHA1:-unreadable} at the end" >> "$SUMMARY"; fail; fi
-if [ "$STATUS1" != "$STATUS0" ]; then echo "FAIL tree_changed: git status --porcelain differs between the start and the end of the run" >> "$SUMMARY"; fail; fi
+if [ "$STATUS1" != "$STATUS0" ]; then tree_changed "git status --porcelain differs between the start and the end of the run" "$STATUS0" "$STATUS1"; fi
 if SNAP1=$(tree_snapshot 2> "$OUT/logs/snapshot1.log"); then
   if [ "$SNAP1" != "$SNAP0" ]; then
-    echo "FAIL tree_changed: git status --porcelain --ignored, or the content of a dirty, untracked or ignored file, differs between the start and the end of the run" >> "$SUMMARY"; fail
+    tree_changed "git status --porcelain --ignored, or the content of a dirty, untracked or ignored file, differs between the start and the end of the run" "$SNAP0" "$SNAP1"
   fi
 else
   echo "FAIL tree_changed: could not snapshot the tree at the end (see logs/snapshot1.log)" >> "$SUMMARY"; fail
