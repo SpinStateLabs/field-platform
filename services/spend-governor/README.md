@@ -47,8 +47,8 @@ default price book is Anthropic's **public list price**, transcribed from
 platform.claude.com on a dated snapshot and **fully overridable** with your
 negotiated rates (`FIELD_PRICE_BOOK` → a JSON file). Money is integer
 price units (1e-7 USD) end-to-end; no floats near a limit. Book
-`anthropic-list-2026-10-27` prices the Claude 5.5 generation, Fable 5.1 and
-Mythos 5.1; where the official rate is not a whole unit it is rounded UP
+`anthropic-rate-card-2026-11-14` (generated from the cost-optimizer rate card, see
+`field_core/pricing.py`) prices the Claude 5.x generations; where the official rate is not a whole unit it is rounded UP
 (Fable 5.1, Mythos 5.1 and Haiku 5.5 cache reads), and Haiku 5.5 is priced at its over-100K-token-prompt
 row because aggregated usage cannot tell which per-request tier applied (an
 upper bound; see `field_core/pricing.py`). A caller's `note` on `/usage` or a

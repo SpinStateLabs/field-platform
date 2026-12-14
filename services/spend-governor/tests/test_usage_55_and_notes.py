@@ -63,7 +63,7 @@ def test_5_5_generation_is_priced_with_no_unpriced_signal(client, ledger, model,
     assert ledger.of("usage.unpriced") == []
     (row,) = ledger.of("usage.recorded")
     assert row["cost_units"] == expected_units
-    assert row["price_book"] == "anthropic-list-2026-10-27"
+    assert row["price_book"] == "anthropic-rate-card-2026-11-14"
     esc = client.get("/escalations")
     assert esc.status_code == 200
     assert [e["kind"] for e in esc.json() if e["kind"].startswith("usage:")] == []

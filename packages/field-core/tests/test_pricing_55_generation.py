@@ -44,11 +44,13 @@ def _units_per_token(dollars_per_mtok: F) -> F:
 
 def test_the_whole_default_book_is_pinned():
     """Every model and every rate, existing entries included: a change to ANY
-    price (or a dropped model) turns this red. The 11 pre-5.5 entries are the
-    2026-08-10 transcription, re-checked against the 2026-10-27 page."""
+    price (or a dropped model) turns this red. The pre-5.5 entries are the
+    2026-08-10 transcription; every value equals the generated 2026-11-14 rate card book (C-W3-28)."""
     got = {m: (p.input_units, p.output_units, p.cache_read_units)
            for m, p in DEFAULT_PRICES.items()}
     assert got == {
+        "claude-fable-5-2": (80, 400, 2),
+        "claude-mythos-5-2": (80, 400, 2),
         "claude-fable-5-1": (100, 500, 3),
         "claude-mythos-5-1": (100, 500, 3),
         "claude-opus-5-5": (40, 200, 2),
@@ -180,7 +182,8 @@ def test_an_operator_book_without_the_5_5_generation_leaves_it_unpriced(tmp_path
 
 
 def test_book_id_and_source_name_the_page_and_the_fetch_date():
-    assert PRICE_BOOK_ID == "anthropic-list-2026-10-27"
+    # C-W3-28: the book is generated from the cost-optimizer rate card (fetched 2026-11-14)
+    assert PRICE_BOOK_ID == "anthropic-rate-card-2026-11-14"
     assert DEFAULT_BOOK.book_id == PRICE_BOOK_ID
     assert "platform.claude.com/docs/en/about-claude/pricing" in PRICE_BOOK_SOURCE
-    assert "2026-10-27" in PRICE_BOOK_SOURCE
+    assert "2026-11-14" in PRICE_BOOK_SOURCE
