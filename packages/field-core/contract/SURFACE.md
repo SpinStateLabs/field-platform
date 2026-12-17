@@ -37,11 +37,19 @@ field-core part in a clean interpreter and fails if another `field_core` module 
 
 ### Known exception
 
-`sealed_ledger.store._operator_fields` imports `field_core.operator_auth` inside the function, and only when the ledger
-appends an event. `operator_auth` is not on this surface (it is large and reaches further modules). A consumer that
-vendors `store` either never turns operator auth on in its ledger, or vendors `operator_auth` and what it needs, or
-replaces `_operator_fields` with a function returning `{}` (the value it returns when operator auth is off). The test
-pins this one pair; it fails if the exception grows, shrinks or moves, so this paragraph cannot go stale.
+`sealed_ledger.store._operator_fields()` (store.py, near line 760) imports `field_core.operator_auth` on every call,
+before operator auth's mode is read, so turning operator auth off does NOT avoid the import. It is called by `rotate`,
+`place_hold` and `release_hold`, not by `append`. `operator_auth` is not on this surface (it is large and reaches
+further modules). So a vendored `store` without it breaks rotation and legal holds unless one of these holds:
+
+* the copy is taken at or after the commit of field-platform PR 1481, where a missing `operator_auth` gives `{}`
+  while `FIELD_OPERATOR_REQUIRE` and `FIELD_OPERATOR_REGISTRY` are both off, and raises `ImportError` (fail closed,
+  before any write) when either is on; or
+* the consumer also vendors `operator_auth` and what it needs.
+
+Appends are unaffected. Before PR 1481 a missing module raised `ImportError` from `rotate`, `place_hold` and
+`release_hold` whatever the flags were, and `place_hold` raised it after the hold marker was written. The test pins this
+one pair; it fails if the exception grows, shrinks or moves, so this paragraph cannot go stale.
 
 ## Vectors
 
@@ -62,8 +70,12 @@ signatures in the files are exactly what a correct signer produces.
 ### Public-repository condition (ADR-0180 P4a)
 
 Every key is generated for the vectors from `sha256(label)` and named test-only in the file. Only public keys are
-published, and no file holds a private key, an estate or app name, a host, a path or a token id. A real secret scanner
-must report clean over the branch before it is pushed.
+published, and no file holds a private key, an estate or app name, a host, a path or a token id. What is enforced, by
+`test_contract_vectors_c_w7_13.py`: the file is parsed and every key and decoded string value must have an allowed shape
+(hex, base64, timestamp, label, identifier, plain text) and match none of the patterns for a mailbox, URL, path, host,
+private address or credential; every PEM must decode as a public key; every Ed25519 key must equal the key derived from
+its label. No secret scanner runs in CI on this repository for these files: running one (gitleaks, detect-secrets or
+GitHub secret scanning) over the branch before a push is a reviewer step, not a test.
 
 ### Changing a format (ADR-0180 P5, ADR-0179 S9)
 

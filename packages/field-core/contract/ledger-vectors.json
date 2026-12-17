@@ -910,6 +910,311 @@
    }
   },
   {
+   "id": "chain-hold-event-without-operator-fields",
+   "description": "a legal-hold event written with operator auth off: no operator keys; ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-hold",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "ledger.legal_hold.placed",
+     "agent_id": null,
+     "payload": {
+      "placed_at": "2026-01-04T00:00:00+00:00",
+      "placed_by": "agent-one",
+      "reason": "vector hold"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "9cb7a755986b73c6ea137fc165891b0173ff81920f337cfe769707ffd013fb9a"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 1,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-hold-event-with-operator-fields",
+   "description": "a legal-hold event carrying the operator keys inside its payload; ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-hold-op",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "ledger.legal_hold.placed",
+     "agent_id": null,
+     "payload": {
+      "placed_at": "2026-01-04T00:00:00+00:00",
+      "placed_by": "agent-one",
+      "reason": "vector hold",
+      "operator_id_authenticated": "operator-one",
+      "operator_claimed": "operator-one",
+      "operator_key_fp": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "9dac5f8fddc995271a6efb01a08f9153f9bf5cf7477a93862f26a5d02ee93f60"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 1,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-hold-operator-fields-stripped",
+   "description": "the operator keys removed from the payload, hash kept: hash mismatch (they are inside the hash)",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-hold-op",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "ledger.legal_hold.placed",
+     "agent_id": null,
+     "payload": {
+      "placed_at": "2026-01-04T00:00:00+00:00",
+      "placed_by": "agent-one",
+      "reason": "vector hold"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "9dac5f8fddc995271a6efb01a08f9153f9bf5cf7477a93862f26a5d02ee93f60"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 1,
+    "first_break_index": 0,
+    "reason_starts_with": "hash mismatch at index"
+   }
+  },
+  {
+   "id": "chain-rotation-event-without-operator-fields",
+   "description": "a rotation event written with operator auth off; ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    },
+    {
+     "event_id": "vec-rot",
+     "ts": "2026-01-04T00:00:01+00:00",
+     "event_type": "ledger.segment.rotated",
+     "agent_id": null,
+     "payload": {
+      "segment_closed": 1,
+      "file": "events-1.jsonl",
+      "start_index": 0,
+      "end_index": 2,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "genesis_prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "operator": "operator-one",
+      "reason": "vector rotation"
+     },
+     "prev_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+     "hash": "949c4f3f5e41536442e7a820a329f3a729ce6bb6055fc6ab257c5f3bd62851bd"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 4,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-rotation-event-with-operator-fields",
+   "description": "a rotation event carrying the operator keys; ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    },
+    {
+     "event_id": "vec-rot-op",
+     "ts": "2026-01-04T00:00:01+00:00",
+     "event_type": "ledger.segment.rotated",
+     "agent_id": null,
+     "payload": {
+      "segment_closed": 1,
+      "file": "events-1.jsonl",
+      "start_index": 0,
+      "end_index": 2,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "genesis_prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "operator": "operator-one",
+      "reason": "vector rotation",
+      "operator_id_authenticated": "operator-one",
+      "operator_claimed": "operator-one",
+      "operator_key_fp": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+     },
+     "prev_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+     "hash": "7d2a56102770ac22950342fad84c2180591612dd3bdfe1a5f91de3763332f819"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 4,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-rotation-operator-fields-added",
+   "description": "operator keys added to a sealed rotation event, hash kept: hash mismatch",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    },
+    {
+     "event_id": "vec-rot",
+     "ts": "2026-01-04T00:00:01+00:00",
+     "event_type": "ledger.segment.rotated",
+     "agent_id": null,
+     "payload": {
+      "segment_closed": 1,
+      "file": "events-1.jsonl",
+      "start_index": 0,
+      "end_index": 2,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "genesis_prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "operator": "operator-one",
+      "reason": "vector rotation",
+      "operator_id_authenticated": "operator-one",
+      "operator_claimed": "operator-one",
+      "operator_key_fp": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+     },
+     "prev_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+     "hash": "949c4f3f5e41536442e7a820a329f3a729ce6bb6055fc6ab257c5f3bd62851bd"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 4,
+    "first_break_index": 3,
+    "reason_starts_with": "hash mismatch at index"
+   }
+  },
+  {
    "id": "chain-optional-null-equals-omitted",
    "description": "an optional key spelled null hashes like the omission: ok",
    "genesis": "0000000000000000000000000000000000000000000000000000000000000000",

@@ -203,6 +203,30 @@ def build_ledger_vectors() -> dict[str, Any]:
     chain("chain-caller-fields-stripped", "caller fields removed, hash kept: hash mismatch",
           [{k: v for k, v in ec_ev.items() if not k.startswith("caller_")}])
 
+    # events the ledger writes for a rotation and a legal hold: operator fields (when operator auth is on) are payload
+    # keys, so they are inside the hash; with operator auth off the payload has none
+    hold_rec = {"placed_at": "2026-01-04T00:00:00+00:00", "placed_by": "agent-one", "reason": "vector hold"}
+    op_fields = {"operator_id_authenticated": "operator-one", "operator_claimed": "operator-one",
+                 "operator_key_fp": "f" * 64}
+    hold_plain = _dump(make_event("ledger.legal_hold.placed", dict(hold_rec), prev_hash=GENESIS_HASH, agent_id=None,
+                                  ts="2026-01-04T00:00:00+00:00", event_id="vec-hold"))
+    hold_op = _dump(make_event("ledger.legal_hold.placed", {**hold_rec, **op_fields}, prev_hash=GENESIS_HASH, agent_id=None,
+                               ts="2026-01-04T00:00:00+00:00", event_id="vec-hold-op"))
+    rot_body = {"segment_closed": 1, "file": "events-1.jsonl", "start_index": 0, "end_index": 2, "head_hash": e2.hash,
+                "genesis_prev_hash": GENESIS_HASH, "operator": "operator-one", "reason": "vector rotation"}
+    rot_plain = _dump(make_event("ledger.segment.rotated", dict(rot_body), prev_hash=e2.hash, agent_id=None,
+                                 ts="2026-01-04T00:00:01+00:00", event_id="vec-rot"))
+    rot_op = _dump(make_event("ledger.segment.rotated", {**rot_body, **op_fields}, prev_hash=e2.hash, agent_id=None,
+                              ts="2026-01-04T00:00:01+00:00", event_id="vec-rot-op"))
+    chain("chain-hold-event-without-operator-fields", "a legal-hold event written with operator auth off: no operator keys; ok", [hold_plain])
+    chain("chain-hold-event-with-operator-fields", "a legal-hold event carrying the operator keys inside its payload; ok", [hold_op])
+    chain("chain-hold-operator-fields-stripped", "the operator keys removed from the payload, hash kept: hash mismatch (they are inside the hash)",
+          [dict(hold_op, payload=hold_rec)])
+    chain("chain-rotation-event-without-operator-fields", "a rotation event written with operator auth off; ok", [d0, d1, d2, rot_plain])
+    chain("chain-rotation-event-with-operator-fields", "a rotation event carrying the operator keys; ok", [d0, d1, d2, rot_op])
+    chain("chain-rotation-operator-fields-added", "operator keys added to a sealed rotation event, hash kept: hash mismatch",
+          [d0, d1, d2, dict(rot_plain, payload={**rot_body, **op_fields})])
+
     explicit_null = dict(d0, signature=None, signing_failed=None, caller_id=None, caller_ts=None, caller_signature=None,
                          caller_unsigned=None)
     chain("chain-optional-null-equals-omitted", "an optional key spelled null hashes like the omission: ok", [explicit_null, d1, d2])

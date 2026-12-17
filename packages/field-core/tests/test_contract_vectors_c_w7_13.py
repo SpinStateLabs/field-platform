@@ -58,9 +58,12 @@ SRC = {
     "field_core": REPO / "packages" / "field-core" / "src" / "field_core",
     "sealed_ledger": REPO / "services" / "sealed-ledger" / "src" / "sealed_ledger",
 }
-#: The one import in the surface that leaves it (SURFACE.md, "Known exception"): a function-level import, run only when
-#: the ledger writes an event with operator auth on. A consumer that vendors ``store`` and never turns operator auth on
-#: never runs it. The test fails if this set grows, shrinks or changes.
+#: The one import in the surface that leaves it (SURFACE.md, "Known exception"): ``store._operator_fields`` imports
+#: ``field_core.operator_auth`` on EVERY call, before operator auth's mode is read, so switching operator auth off does not
+#: avoid the import. It is called only by rotate, place_hold and release_hold, never by append. With the module absent it
+#: returns {} while FIELD_OPERATOR_REQUIRE and FIELD_OPERATOR_REGISTRY are both off and raises ImportError when either is
+#: on (fail closed; services/sealed-ledger/tests/test_operator_fields_fail_closed.py). The test fails if this set grows,
+#: shrinks or changes.
 KNOWN_OUTSIDE = {("sealed_ledger.store", "field_core.operator_auth")}
 
 
@@ -87,17 +90,109 @@ def test_every_vector_id_is_unique_within_its_file():
         assert len(ids) == len(set(ids))
 
 
-def test_the_files_hold_no_private_key_and_no_value_a_public_repository_must_not_carry():
-    for path in (LEDGER_PATH, SIGNATURE_PATH):
-        text = path.read_text(encoding="ascii")
-        assert "PRIVATE KEY" not in text
-        assert "BEGIN" not in text.replace("BEGIN PUBLIC KEY", "")
-        assert not re.search(r"[A-Za-z0-9._%+-]+(@|%40)[A-Za-z0-9.-]+", text)          # no mailbox
-        assert not re.search(r"https?://", text)                                         # no host
-        assert not re.search(r"[A-Za-z]:\\\\|/home/|/Users/", text)                      # no path
-        assert not re.search(r"\.fly\.dev|\.internal\b", text)                           # no estate name
-        for key_block in re.findall(r"-----BEGIN [A-Z ]+-----", text):
-            assert key_block == "-----BEGIN PUBLIC KEY-----"
+_HEX = re.compile(r"[0-9a-f]+")
+_B64 = re.compile(r"[A-Za-z0-9+/=\n]*")
+_TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
+_LABEL = re.compile(r"field-core-vectors/v\d+/[a-z0-9-]+/test-only")
+_ID = re.compile(r"[a-z0-9]+([._:-][a-z0-9]+)*")
+#: free text (descriptions, test payload words): letters, digits and plain punctuation only. Braces and brackets are there for canonical JSON text. No at-sign, no colon-slash
+#: pair, no backslash, no angle bracket, no percent: nothing that spells a mailbox, a URL, a path or an escape.
+_TEXT = re.compile(r"[A-Za-z0-9 .,;:()'\"=+*\-\u00e0-\u00ff\u2713\ud800\n/_{}\[\]]{0,600}")
+_FORBIDDEN = [
+    (re.compile(r"@|%40|\[at\]", re.I), "mailbox"),
+    (re.compile(r"://"), "URL"),
+    (re.compile(r"[A-Za-z]:\\|\\\\|/home/|/Users/|~/|\.\./"), "path"),
+    (re.compile(r"\.fly\.dev|\.internal\b|\.local\b|\.onion\b", re.I), "estate or host name"),
+    (re.compile(r"\b(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+(\.\d+)?\b"), "address"),
+    (re.compile(r"PRIVATE KEY|BEGIN (RSA|EC|OPENSSH|ENCRYPTED)"), "private key"),
+    (re.compile(r"(?i)(secret|token|password|api[_-]?key)\s*[:=]\s*\S"), "credential"),
+]
+
+
+def _walk(node, where=""):
+    """Every (location, decoded string) in a parsed JSON document: keys and values, at any depth."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield f"{where}/{k}#key", k
+            yield from _walk(v, f"{where}/{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from _walk(v, f"{where}[{i}]")
+    elif isinstance(node, str):
+        yield where, node
+
+
+def _shape(value: str) -> str | None:
+    """The allowed shape a decoded string value has, or None. PEMs are checked separately (``_check_pem``)."""
+    if value.startswith("-----BEGIN"):
+        return "pem"
+    if value and _HEX.fullmatch(value):
+        return "hex"
+    if _TS.fullmatch(value):
+        return "timestamp"
+    if _LABEL.fullmatch(value):
+        return "label"
+    if value and _ID.fullmatch(value):
+        return "id"
+    if _TEXT.fullmatch(value):
+        return "text"
+    if _B64.fullmatch(value):
+        return "base64"
+    return None
+
+
+def _check_pem(value: str) -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+
+    assert re.fullmatch(r"-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n", value), "not one public PEM"
+    key = serialization.load_pem_public_key(value.encode("ascii"))      # raises for a private key or garbage
+    assert isinstance(key, (Ed25519PublicKey, X25519PublicKey, ec.EllipticCurvePublicKey))
+    return type(key).__name__
+
+
+@pytest.mark.parametrize("path", [LEDGER_PATH, SIGNATURE_PATH], ids=["ledger", "signature"])
+def test_the_files_hold_only_values_of_an_allowed_shape_and_nothing_a_public_repository_must_not_carry(path):
+    """Parse first, so an escaped at-sign or slash is decoded before the scan; check keys and values at every depth."""
+    text = path.read_text(encoding="ascii")                         # the file itself is ASCII: one spelling
+    doc = json.loads(text)
+    seen_pems = 0
+    for where, value in _walk(doc):
+        for pattern, name in _FORBIDDEN:
+            assert not pattern.search(value), f"{path.name}{where}: looks like a {name}"
+        shape = _shape(value)
+        assert shape is not None, f"{path.name}{where}: a value of no allowed shape"
+        if shape == "pem":
+            _check_pem(value)
+            seen_pems += 1
+    assert seen_pems >= 2
+
+
+def test_every_pem_is_a_public_key_and_every_ed25519_one_is_the_key_its_label_derives():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+
+    def derived(label: str) -> str:
+        key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(label.encode("ascii")).digest())
+        return key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+
+    keys = SIGS["keys"]
+    for name, key in keys.items():
+        if name == "not_ed25519":
+            continue
+        assert _check_pem(key["public_pem"]) == "Ed25519PublicKey", name
+        assert key["public_pem"] == derived(key["label"]), name
+    block = keys["not_ed25519"]                                       # the non-Ed25519 keys are scanned too
+    assert set(block) == {"ec_p256", "x25519"}
+    assert isinstance(serialization.load_pem_public_key(block["ec_p256"].encode()), ec.EllipticCurvePublicKey)
+    assert isinstance(serialization.load_pem_public_key(block["x25519"].encode()), X25519PublicKey)
+    for name, key in LEDGER["anchors"]["keys"].items():               # the anchor keys are the same published keys
+        assert key["public_pem"] == keys[name]["public_pem"] == derived(keys[name]["label"])
+        assert isinstance(serialization.load_pem_public_key(key["public_pem"].encode()), Ed25519PublicKey)
 
 
 def test_every_published_key_is_a_test_key_derived_from_a_label_and_its_fingerprint_is_right():
@@ -106,6 +201,13 @@ def test_every_published_key_is_a_test_key_derived_from_a_label_and_its_fingerpr
             continue
         assert key["label"].startswith("field-core-vectors/v1/") and key["label"].endswith("/test-only")
         assert key["fingerprint"] == key_fingerprint(key["public_pem"])
+
+
+def test_the_scan_can_fail():
+    for bad in ("someone" + "@" + "example.org", "a%40b", "https" + "://host", "C:" + "\\Users\\x", "10" + ".1.2.3",
+                "my-app.fly" + ".dev", "-----BEGIN " + "PRIVATE KEY-----", "token" + "=abc123"):
+        assert any(p.search(bad) for p, _ in _FORBIDDEN), bad
+    assert _shape("a<b") is None and _shape("x\\y") is None
 
 
 def test_make_vectors_rebuilds_both_files_byte_for_byte():
@@ -161,7 +263,9 @@ def test_the_chain_vectors_cover_every_verification_branch():
               "chain-rehashed-tamper", "chain-broken-link", "chain-event-deleted", "chain-events-reordered",
               "chain-unencodable-text", "chain-signing-failed-inside-hash", "chain-signing-failed-stripped",
               "chain-caller-fields-inside-hash", "chain-caller-ts-edited", "chain-optional-null-equals-omitted",
-              "chain-signature-outside-hash"}
+              "chain-signature-outside-hash", "chain-hold-event-without-operator-fields",
+              "chain-hold-operator-fields-stripped", "chain-rotation-event-without-operator-fields",
+              "chain-rotation-operator-fields-added"}
     assert wanted <= set(_ids(LEDGER["chains"]))
     reasons = {c["expect"].get("reason_starts_with") for c in LEDGER["chains"]}
     assert {None, "link break at index", "hash mismatch at index", "hash cannot be recomputed at index"} <= reasons
