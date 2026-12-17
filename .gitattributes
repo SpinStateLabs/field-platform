@@ -8,3 +8,6 @@
 # steps that check the pins STOP. tools/tests/test_ssl_renewal.py checks this.
 tools/renew_token.py text eol=lf
 tools/*.ps1 text eol=lf
+# C-W7-13: the published vectors are compared byte for byte (make_vectors.py --check); CRLF would change every byte.
+packages/field-core/contract/*.json text eol=lf
+packages/field-core/contract/make_vectors.py text eol=lf

@@ -1,0 +1,1040 @@
+{
+ "version": 1,
+ "kind": "field-core/signature-vectors",
+ "test_only": true,
+ "note": "TEST-ONLY. Every key here was derived for these vectors from sha256 of the label; it is not a production, estate or operator key and protects nothing. Only public keys are published. Rebuild with make_vectors.py; a format change bumps version (ADR-0180 P5, ADR-0179 S9).",
+ "encoding": "every signature is base64 (standard alphabet, padded, no other characters) of the raw 64-byte Ed25519 signature",
+ "keys": {
+  "ledger": {
+   "label": "field-core-vectors/v1/ledger-key/test-only",
+   "derivation": "Ed25519 private key = sha256(label as ASCII), used as the 32-byte seed; never published",
+   "public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "1ded70ced612af4da876be49dd50fe7561d87e9d96b78075e2182de1e4cd54f0"
+  },
+  "caller": {
+   "label": "field-core-vectors/v1/caller-key/test-only",
+   "derivation": "Ed25519 private key = sha256(label as ASCII), used as the 32-byte seed; never published",
+   "public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "0396856bb44d947341066f39cea8b474125cae4e6eb8b49bbe4a4a6e608f11e1"
+  },
+  "other": {
+   "label": "field-core-vectors/v1/other-key/test-only",
+   "derivation": "Ed25519 private key = sha256(label as ASCII), used as the 32-byte seed; never published",
+   "public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAntTSLn4ViGi/qu1Pty1m8QYWLeFZhuBvOWJrl+rrcGY=\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "8b6eaf5e9772cfc1875323c41ec87dc6f94a18fbb19e4bd8e2cf670a9e4531a6"
+  },
+  "auditor": {
+   "label": "field-core-vectors/v1/auditor-key/test-only",
+   "derivation": "Ed25519 private key = sha256(label as ASCII), used as the 32-byte seed; never published",
+   "public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA01pBYFuq411Fb3gu6d21dqwOYGEp8lm5OLsExMFgUvk=\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "b45dd4e05dbc7f1e6e0f5762d9d6cfc5287d3630fd0f448583f9bb66700bdfe0"
+  },
+  "not_ed25519": {
+   "ec_p256": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmRxgzx875u39vd5kxDUt3nBw1ggP\ns8QUQMB4azRDVT5mcOAK6I/JONDx5iYD469GkHzhMIC8dnsxYrTPoNHgvQ==\n-----END PUBLIC KEY-----\n",
+   "x25519": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VuAyEAYwd0WXcEvabH1nHLFa2XtWamEDthUpzBVpdercflBzg=\n-----END PUBLIC KEY-----\n"
+  }
+ },
+ "manifest": {
+  "description": "sign_manifest / verify_manifest: the canonical bytes are the compact, key-sorted UTF-8 JSON",
+  "canonical": [
+   {
+    "id": "manifest-canonical-bytes",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "text": "{\"caf\u00e9\":\"\u00fc\",\"n\":1,\"name\":\"vector-manifest\",\"tags\":[\"x\",\"y\"]}"
+   }
+  ],
+  "cases": [
+   {
+    "id": "manifest-ok",
+    "description": "valid",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": true
+   },
+   {
+    "id": "manifest-key-order-free",
+    "description": "key order does not matter: the bytes are canonical",
+    "data": {
+     "caf\u00e9": "\u00fc",
+     "tags": [
+      "x",
+      "y"
+     ],
+     "n": 1,
+     "name": "vector-manifest"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": true
+   },
+   {
+    "id": "manifest-data-changed",
+    "description": "one value changed",
+    "data": {
+     "name": "vector-manifest",
+     "n": 2,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-key-added",
+    "description": "a key added",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc",
+     "extra": 1
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-wrong-key",
+    "description": "another Ed25519 key",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAntTSLn4ViGi/qu1Pty1m8QYWLeFZhuBvOWJrl+rrcGY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-signature-bit-flipped",
+    "description": "one bit of the signature flipped",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "jne1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-signature-truncated",
+    "description": "signature cut short",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3T",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-signature-empty",
+    "description": "empty signature",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-signature-newline-inside",
+    "description": "a character outside the base64 alphabet is an error, not skipped",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+N\nRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-signature-padding-removed",
+    "description": "base64 padding removed",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-key-not-pem",
+    "description": "the public key is not a PEM",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "not a key",
+    "expect": false
+   },
+   {
+    "id": "manifest-key-ec",
+    "description": "an EC public key is refused",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmRxgzx875u39vd5kxDUt3nBw1ggP\ns8QUQMB4azRDVT5mcOAK6I/JONDx5iYD469GkHzhMIC8dnsxYrTPoNHgvQ==\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "manifest-key-x25519",
+    "description": "an X25519 public key (also 32 raw bytes) is refused",
+    "data": {
+     "name": "vector-manifest",
+     "n": 1,
+     "tags": [
+      "x",
+      "y"
+     ],
+     "caf\u00e9": "\u00fc"
+    },
+    "signature": "j3e1JHd6+NRisQQYL0L5PK1ahVQlOEQPPJzOlWng3ckMGjlmMASM0OVUWU9Q4mafwtB76rE8uBX74D3TcN9yBA==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VuAyEAYwd0WXcEvabH1nHLFa2XtWamEDthUpzBVpdercflBzg=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   }
+  ]
+ },
+ "fingerprints": {
+  "description": "sha256 hex over the RAW 32-byte public key, not its PEM",
+  "cases": [
+   {
+    "id": "fingerprint-ledger",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": "1ded70ced612af4da876be49dd50fe7561d87e9d96b78075e2182de1e4cd54f0"
+   },
+   {
+    "id": "fingerprint-caller",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": "0396856bb44d947341066f39cea8b474125cae4e6eb8b49bbe4a4a6e608f11e1"
+   },
+   {
+    "id": "fingerprint-other",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAntTSLn4ViGi/qu1Pty1m8QYWLeFZhuBvOWJrl+rrcGY=\n-----END PUBLIC KEY-----\n",
+    "expect": "8b6eaf5e9772cfc1875323c41ec87dc6f94a18fbb19e4bd8e2cf670a9e4531a6"
+   },
+   {
+    "id": "fingerprint-auditor",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA01pBYFuq411Fb3gu6d21dqwOYGEp8lm5OLsExMFgUvk=\n-----END PUBLIC KEY-----\n",
+    "expect": "b45dd4e05dbc7f1e6e0f5762d9d6cfc5287d3630fd0f448583f9bb66700bdfe0"
+   }
+  ],
+  "rejects": [
+   {
+    "id": "fingerprint-ec",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmRxgzx875u39vd5kxDUt3nBw1ggP\ns8QUQMB4azRDVT5mcOAK6I/JONDx5iYD469GkHzhMIC8dnsxYrTPoNHgvQ==\n-----END PUBLIC KEY-----\n"
+   },
+   {
+    "id": "fingerprint-x25519",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VuAyEAYwd0WXcEvabH1nHLFa2XtWamEDthUpzBVpdercflBzg=\n-----END PUBLIC KEY-----\n"
+   },
+   {
+    "id": "fingerprint-garbage",
+    "public_key": "not a key"
+   }
+  ]
+ },
+ "event_signature": {
+  "description": "verify_event_signature: Ed25519 over event_signing_bytes (the record including hash, excluding signature)",
+  "sign": {
+   "event": {
+    "event_id": "vec-sig-0",
+    "ts": "2026-01-04T00:00:00+00:00",
+    "event_type": "vector.event",
+    "agent_id": "agent-one",
+    "payload": {
+     "a": 1,
+     "b": [
+      1,
+      2
+     ]
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f"
+   },
+   "key": "ledger",
+   "signing_text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-sig-0\",\"event_type\":\"vector.event\",\"hash\":\"cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f\",\"payload\":{\"a\":1,\"b\":[1,2]},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"ts\":\"2026-01-04T00:00:00+00:00\"}",
+   "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+  },
+  "cases": [
+   {
+    "id": "event-sig-ok",
+    "description": "valid",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": true
+   },
+   {
+    "id": "event-sig-wrong-key",
+    "description": "another key",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAntTSLn4ViGi/qu1Pty1m8QYWLeFZhuBvOWJrl+rrcGY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-payload-edited",
+    "description": "payload edited, hash and signature kept",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 9
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-rehashed-tamper",
+    "description": "payload edited and hash recomputed, old signature kept",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 9
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "66b5c053d747ba60126b140375e846315d686cef99ccf2860ad9fb936c9a0203",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-hash-edited",
+    "description": "stored hash edited",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-unsigned",
+    "description": "no signature is not a signed event",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f"
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-null",
+    "description": "signature null",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": null
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-empty",
+    "description": "signature empty",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": ""
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-newline-inside",
+    "description": "a character outside the base64 alphabet",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6\nqvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-truncated",
+    "description": "signature cut short",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4"
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-moved",
+    "description": "another event's valid signature on this event",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "9QrBEgrny5FJ7XxvH6EwgIDnk4IjVAgOsA5BXzk9pUu7e/NurOkMZIwvYaamqSJHpLA9Bq1KIP15+JYCN5vmCQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-key-not-pem",
+    "description": "the key is not a PEM",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "not a key",
+    "expect": false
+   },
+   {
+    "id": "event-sig-key-ec",
+    "description": "an EC key",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmRxgzx875u39vd5kxDUt3nBw1ggP\ns8QUQMB4azRDVT5mcOAK6I/JONDx5iYD469GkHzhMIC8dnsxYrTPoNHgvQ==\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-agent-edited",
+    "description": "agent_id edited",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-two",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "event-sig-signing-failed-added",
+    "description": "signing_failed added after signing",
+    "event": {
+     "event_id": "vec-sig-0",
+     "ts": "2026-01-04T00:00:00+00:00",
+     "event_type": "vector.event",
+     "agent_id": "agent-one",
+     "payload": {
+      "a": 1,
+      "b": [
+       1,
+       2
+      ]
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "cadee3ac8cdf480251f5c6ade40eaf56f9535da5a9e0b0f36eb787c700791e6f",
+     "signature": "KlnV9upeb6qvIJTZtG8iXCESfYrgnSiu8iP+TDJ7RRUaYvfdWLgl9KIIyDmOyZswZqzsmrXdwUKWtyl4hp2JCw==",
+     "signing_failed": true
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   }
+  ]
+ },
+ "caller_signature": {
+  "description": "verify_caller_signature: Ed25519 over the canonical bytes of exactly event_type, agent_id, payload, caller_id, caller_ts",
+  "sign": {
+   "claim": {
+    "event_type": "vector.caller",
+    "agent_id": "agent-one",
+    "payload": {
+     "v": 1,
+     "t": [
+      "a",
+      "b"
+     ]
+    },
+    "caller_id": "caller-one",
+    "caller_ts": "2026-01-03T00:00:00+00:00"
+   },
+   "key": "caller",
+   "signing_text": "{\"agent_id\":\"agent-one\",\"caller_id\":\"caller-one\",\"caller_ts\":\"2026-01-03T00:00:00+00:00\",\"event_type\":\"vector.caller\",\"payload\":{\"t\":[\"a\",\"b\"],\"v\":1}}",
+   "signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+  },
+  "cases": [
+   {
+    "id": "caller-sig-ok",
+    "description": "valid",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": true
+   },
+   {
+    "id": "caller-sig-ledger-fields-ignored",
+    "description": "the ledger's event_id, ts, prev_hash, hash and signature are not covered",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ==",
+     "event_id": "x",
+     "ts": "y",
+     "prev_hash": "z",
+     "hash": "w",
+     "signature": "v"
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": true
+   },
+   {
+    "id": "caller-sig-wrong-key",
+    "description": "another key",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-payload-edited",
+    "description": "payload edited",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 2
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-event-type-edited",
+    "description": "event_type edited",
+    "event": {
+     "event_type": "vector.other",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-agent-edited",
+    "description": "agent_id edited",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-two",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-agent-null",
+    "description": "agent_id changed to null",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": null,
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-ts-edited",
+    "description": "caller_ts edited",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:01+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-id-edited",
+    "description": "caller_id edited",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-two",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-missing",
+    "description": "no caller_signature",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00"
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-empty",
+    "description": "empty caller_signature",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": ""
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-no-caller-id",
+    "description": "caller_id absent",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-no-caller-ts",
+    "description": "caller_ts absent",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-newline-inside",
+    "description": "a character outside the base64 alphabet",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9\nqoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "caller-sig-key-not-pem",
+    "description": "the key is not a PEM",
+    "event": {
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1,
+      "t": [
+       "a",
+       "b"
+      ]
+     },
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+    },
+    "public_key": "not a key",
+    "expect": false
+   }
+  ],
+  "sealed_event": {
+   "description": "one ledger event carrying a caller claim: the caller signature is inside the hash, the ledger signature covers the hash",
+   "event": {
+    "event_id": "vec-both",
+    "ts": "2026-01-03T00:00:00+00:00",
+    "event_type": "vector.caller",
+    "agent_id": "agent-one",
+    "payload": {
+     "v": 1,
+     "t": [
+      "a",
+      "b"
+     ]
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "d3e1413196113cecd7337cf4da02869baf5772686acce96143385b2c49198e9f",
+    "signature": "KGDIkkxao4QbjRhx/NlEHdVjo+x6wIYhlhYD4DmvhwxxJlLg6sNzJPso5EF7xoQez9MfJTRd6Xouhx7oDd4fAQ==",
+    "caller_id": "caller-one",
+    "caller_ts": "2026-01-03T00:00:00+00:00",
+    "caller_signature": "yaoZ/KCYh9qoirvC9ndGxxPJ0utkUXocBadx6IcjG9PgtDTx/qbEE6w5b+KD5EovHcU8SjC0Ku4zj4mKXJvEAQ=="
+   },
+   "ledger_public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA4Vv5wicaDKJGA3+qsRz+D4af9n+C/ViMWPINImHkx6I=\n-----END PUBLIC KEY-----\n",
+   "caller_public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiCjb2oh/O56L5YFNB9RwhvVXTltlPK0Qa4n4oqBY6iY=\n-----END PUBLIC KEY-----\n",
+   "expect": {
+    "chain_ok": true,
+    "ledger_signature": true,
+    "caller_signature": true
+   }
+  }
+ },
+ "anchor_signature": {
+  "description": "an anchor record's signature is sign_manifest over {anchored_at, chain_length, head_hash}",
+  "cases": [
+   {
+    "id": "anchor-sig-ok",
+    "record": {
+     "anchored_at": "2026-01-05T00:00:00+00:00",
+     "chain_length": 3,
+     "head_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "signature": "wToTxZjO+LCdQqVRNS+GUJOPteljJgLIRy82HH8r98OGPAr4c7q9So9knT0hCTdceTl+bQcuv3RN8r7LrF+nCg==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA01pBYFuq411Fb3gu6d21dqwOYGEp8lm5OLsExMFgUvk=\n-----END PUBLIC KEY-----\n",
+    "expect": true
+   },
+   {
+    "id": "anchor-sig-length-edited",
+    "record": {
+     "anchored_at": "2026-01-05T00:00:00+00:00",
+     "chain_length": 4,
+     "head_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "signature": "wToTxZjO+LCdQqVRNS+GUJOPteljJgLIRy82HH8r98OGPAr4c7q9So9knT0hCTdceTl+bQcuv3RN8r7LrF+nCg==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA01pBYFuq411Fb3gu6d21dqwOYGEp8lm5OLsExMFgUvk=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   },
+   {
+    "id": "anchor-sig-wrong-key",
+    "record": {
+     "anchored_at": "2026-01-05T00:00:00+00:00",
+     "chain_length": 3,
+     "head_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "signature": "wToTxZjO+LCdQqVRNS+GUJOPteljJgLIRy82HH8r98OGPAr4c7q9So9knT0hCTdceTl+bQcuv3RN8r7LrF+nCg==",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAntTSLn4ViGi/qu1Pty1m8QYWLeFZhuBvOWJrl+rrcGY=\n-----END PUBLIC KEY-----\n",
+    "expect": false
+   }
+  ]
+ }
+}
