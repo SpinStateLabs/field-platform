@@ -1,0 +1,1635 @@
+{
+ "version": 1,
+ "kind": "field-core/ledger-vectors",
+ "test_only": true,
+ "note": "TEST-ONLY. Every key here was derived for these vectors from sha256 of the label; it is not a production, estate or operator key and protects nothing. Only public keys are published. Rebuild with make_vectors.py; a format change bumps version (ADR-0180 P5, ADR-0179 S9).",
+ "genesis_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+ "rules": [
+  "hash = sha256 over the UTF-8 bytes of canonical_text: the record minus hash and signature, minus any of signing_failed, caller_id, caller_ts, caller_signature, caller_unsigned that is null; keys sorted, separators ',' and ':', non-ASCII kept as UTF-8",
+  "an event's prev_hash must equal the previous event's hash; the first must equal the genesis given (64 zeros by default)",
+  "link is checked before hash at each index; the first failure ends the walk and its index is within the events given",
+  "a signature is outside the hash and verify_chain does not check it"
+ ],
+ "hash_cases": [
+  {
+   "id": "hash-event-0",
+   "description": "keys sorted, compact, non-ASCII kept as UTF-8",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+   },
+   "canonical_text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-0\",\"event_type\":\"vector.start\",\"payload\":{\"float\":1.5,\"list\":[1,2,{\"a\":true,\"z\":null}],\"n\":1,\"text\":\"na\u00efve \u2713\"},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"ts\":\"2026-01-01T00:00:00+00:00\"}",
+   "sha256": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+  },
+  {
+   "id": "hash-event-empty-payload",
+   "description": "agent_id null stays in the record as null",
+   "event": {
+    "event_id": "vec-1",
+    "ts": "2026-01-01T00:00:01+00:00",
+    "event_type": "vector.empty",
+    "agent_id": null,
+    "payload": {},
+    "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+    "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+   },
+   "canonical_text": "{\"agent_id\":null,\"event_id\":\"vec-1\",\"event_type\":\"vector.empty\",\"payload\":{},\"prev_hash\":\"c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716\",\"ts\":\"2026-01-01T00:00:01+00:00\"}",
+   "sha256": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+  },
+  {
+   "id": "hash-signing-failed",
+   "description": "signing_failed true is part of the hashed record",
+   "event": {
+    "event_id": "vec-sf",
+    "ts": "2026-01-02T00:00:00+00:00",
+    "event_type": "vector.stop",
+    "agent_id": "agent-one",
+    "payload": {
+     "why": "no key"
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "b91e572e0b1cadddc0d1a56a7160dba59b0562d9981771d225261ee331feba25",
+    "signing_failed": true
+   },
+   "canonical_text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-sf\",\"event_type\":\"vector.stop\",\"payload\":{\"why\":\"no key\"},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"signing_failed\":true,\"ts\":\"2026-01-02T00:00:00+00:00\"}",
+   "sha256": "b91e572e0b1cadddc0d1a56a7160dba59b0562d9981771d225261ee331feba25"
+  },
+  {
+   "id": "hash-caller-fields",
+   "description": "caller fields are part of the hashed record",
+   "event": {
+    "event_id": "vec-caller",
+    "ts": "2026-01-03T00:00:00+00:00",
+    "event_type": "vector.caller",
+    "agent_id": "agent-one",
+    "payload": {
+     "v": 1
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "62d94d2aad425cba538063578b18992bdd7a936d32a681b297006dd304944925",
+    "caller_id": "caller-one",
+    "caller_ts": "2026-01-03T00:00:00+00:00",
+    "caller_signature": "AAAA"
+   },
+   "canonical_text": "{\"agent_id\":\"agent-one\",\"caller_id\":\"caller-one\",\"caller_signature\":\"AAAA\",\"caller_ts\":\"2026-01-03T00:00:00+00:00\",\"event_id\":\"vec-caller\",\"event_type\":\"vector.caller\",\"payload\":{\"v\":1},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"ts\":\"2026-01-03T00:00:00+00:00\"}",
+   "sha256": "62d94d2aad425cba538063578b18992bdd7a936d32a681b297006dd304944925"
+  },
+  {
+   "id": "hash-signature-excluded",
+   "description": "the signature is never in the hash",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+    "signature": "nP6RlUODm8Fus0ZluuvnBMlqGTITl8iVaAz5l6J5nJeNVbKikSWAG0AfChF/JlW+51S1QphlxJSAeivjOANlAA=="
+   },
+   "canonical_text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-0\",\"event_type\":\"vector.start\",\"payload\":{\"float\":1.5,\"list\":[1,2,{\"a\":true,\"z\":null}],\"n\":1,\"text\":\"na\u00efve \u2713\"},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"ts\":\"2026-01-01T00:00:00+00:00\"}",
+   "sha256": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+  },
+  {
+   "id": "hash-optional-null",
+   "description": "an optional key given as null is dropped before hashing",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+    "signature": null,
+    "signing_failed": null,
+    "caller_id": null,
+    "caller_ts": null,
+    "caller_signature": null,
+    "caller_unsigned": null
+   },
+   "canonical_text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-0\",\"event_type\":\"vector.start\",\"payload\":{\"float\":1.5,\"list\":[1,2,{\"a\":true,\"z\":null}],\"n\":1,\"text\":\"na\u00efve \u2713\"},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"ts\":\"2026-01-01T00:00:00+00:00\"}",
+   "sha256": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+  }
+ ],
+ "signing_bytes": [
+  {
+   "id": "signing-bytes-unsigned",
+   "description": "hash included, signature excluded",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+   },
+   "text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-0\",\"event_type\":\"vector.start\",\"hash\":\"c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716\",\"payload\":{\"float\":1.5,\"list\":[1,2,{\"a\":true,\"z\":null}],\"n\":1,\"text\":\"na\u00efve \u2713\"},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"ts\":\"2026-01-01T00:00:00+00:00\"}"
+  },
+  {
+   "id": "signing-bytes-signed",
+   "description": "a signature on the input is dropped",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+    "signature": "nP6RlUODm8Fus0ZluuvnBMlqGTITl8iVaAz5l6J5nJeNVbKikSWAG0AfChF/JlW+51S1QphlxJSAeivjOANlAA=="
+   },
+   "text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-0\",\"event_type\":\"vector.start\",\"hash\":\"c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716\",\"payload\":{\"float\":1.5,\"list\":[1,2,{\"a\":true,\"z\":null}],\"n\":1,\"text\":\"na\u00efve \u2713\"},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"ts\":\"2026-01-01T00:00:00+00:00\"}"
+  },
+  {
+   "id": "signing-bytes-signing-failed",
+   "description": "signing_failed is kept",
+   "event": {
+    "event_id": "vec-sf",
+    "ts": "2026-01-02T00:00:00+00:00",
+    "event_type": "vector.stop",
+    "agent_id": "agent-one",
+    "payload": {
+     "why": "no key"
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "b91e572e0b1cadddc0d1a56a7160dba59b0562d9981771d225261ee331feba25",
+    "signing_failed": true
+   },
+   "text": "{\"agent_id\":\"agent-one\",\"event_id\":\"vec-sf\",\"event_type\":\"vector.stop\",\"hash\":\"b91e572e0b1cadddc0d1a56a7160dba59b0562d9981771d225261ee331feba25\",\"payload\":{\"why\":\"no key\"},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"signing_failed\":true,\"ts\":\"2026-01-02T00:00:00+00:00\"}"
+  }
+ ],
+ "chains": [
+  {
+   "id": "chain-ok-three",
+   "description": "three events from the 64-zero genesis; one has agent_id null, one an empty payload",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 3,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-ok-empty",
+   "description": "no events is a valid chain of length 0",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [],
+   "expect": {
+    "ok": true,
+    "length": 0,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-ok-one",
+   "description": "one event from genesis",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 1,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-first-not-genesis",
+   "description": "the first event given does not link to genesis",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 1,
+    "first_break_index": 0,
+    "reason_starts_with": "link break at index"
+   }
+  },
+  {
+   "id": "chain-continuation-ok",
+   "description": "a segment that continues a known head verifies when that head is the genesis",
+   "genesis": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+   "events": [
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 2,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-continuation-wrong-head",
+   "description": "the same segment fails against a different head",
+   "genesis": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+   "events": [
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 1,
+    "first_break_index": 0,
+    "reason_starts_with": "link break at index"
+   }
+  },
+  {
+   "id": "chain-tampered-payload",
+   "description": "payload changed, stored hash kept: hash mismatch at that index",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {
+      "edited": true
+     },
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 2,
+    "first_break_index": 1,
+    "reason_starts_with": "hash mismatch at index"
+   }
+  },
+  {
+   "id": "chain-rehashed-tamper",
+   "description": "payload changed and its hash recomputed: the NEXT link breaks (why anchors exist)",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {
+      "edited": true
+     },
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "c4e1844a2f4962ca9a3a3fe619421c59ae2cacb92509898663a643016d3de708"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 3,
+    "first_break_index": 2,
+    "reason_starts_with": "link break at index"
+   }
+  },
+  {
+   "id": "chain-broken-link",
+   "description": "last event is sealed correctly but links to something else: link break",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+     "hash": "2915161bf2955fae07adcb7555aaf07777cb200dce830209d46dee14042ee4c7"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 3,
+    "first_break_index": 2,
+    "reason_starts_with": "link break at index"
+   }
+  },
+  {
+   "id": "chain-event-deleted",
+   "description": "the middle event removed",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 2,
+    "first_break_index": 1,
+    "reason_starts_with": "link break at index"
+   }
+  },
+  {
+   "id": "chain-events-reordered",
+   "description": "second and third swapped",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 2,
+    "first_break_index": 1,
+    "reason_starts_with": "link break at index"
+   }
+  },
+  {
+   "id": "chain-hash-altered",
+   "description": "the stored hash text changed",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 2,
+    "first_break_index": 1,
+    "reason_starts_with": "hash mismatch at index"
+   }
+  },
+  {
+   "id": "chain-unencodable-text",
+   "description": "payload text that UTF-8 cannot encode (a lone surrogate): a break, reported without the value",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "s": "\ud800"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 1,
+    "first_break_index": 0,
+    "reason_starts_with": "hash cannot be recomputed at index"
+   }
+  },
+  {
+   "id": "chain-signing-failed-inside-hash",
+   "description": "signing_failed true is inside the hash and the chain is ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-sf",
+     "ts": "2026-01-02T00:00:00+00:00",
+     "event_type": "vector.stop",
+     "agent_id": "agent-one",
+     "payload": {
+      "why": "no key"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "b91e572e0b1cadddc0d1a56a7160dba59b0562d9981771d225261ee331feba25",
+     "signing_failed": true
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 1,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-signing-failed-stripped",
+   "description": "signing_failed removed, hash kept: hash mismatch",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-sf",
+     "ts": "2026-01-02T00:00:00+00:00",
+     "event_type": "vector.stop",
+     "agent_id": "agent-one",
+     "payload": {
+      "why": "no key"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "b91e572e0b1cadddc0d1a56a7160dba59b0562d9981771d225261ee331feba25"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 1,
+    "first_break_index": 0,
+    "reason_starts_with": "hash mismatch at index"
+   }
+  },
+  {
+   "id": "chain-caller-fields-inside-hash",
+   "description": "caller_id, caller_ts and caller_signature are inside the hash; ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-caller",
+     "ts": "2026-01-03T00:00:00+00:00",
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "62d94d2aad425cba538063578b18992bdd7a936d32a681b297006dd304944925",
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:00+00:00",
+     "caller_signature": "AAAA"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 1,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-caller-ts-edited",
+   "description": "caller_ts changed, hash kept: hash mismatch",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-caller",
+     "ts": "2026-01-03T00:00:00+00:00",
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "62d94d2aad425cba538063578b18992bdd7a936d32a681b297006dd304944925",
+     "caller_id": "caller-one",
+     "caller_ts": "2026-01-03T00:00:01+00:00",
+     "caller_signature": "AAAA"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 1,
+    "first_break_index": 0,
+    "reason_starts_with": "hash mismatch at index"
+   }
+  },
+  {
+   "id": "chain-caller-fields-stripped",
+   "description": "caller fields removed, hash kept: hash mismatch",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-caller",
+     "ts": "2026-01-03T00:00:00+00:00",
+     "event_type": "vector.caller",
+     "agent_id": "agent-one",
+     "payload": {
+      "v": 1
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "62d94d2aad425cba538063578b18992bdd7a936d32a681b297006dd304944925"
+    }
+   ],
+   "expect": {
+    "ok": false,
+    "length": 1,
+    "first_break_index": 0,
+    "reason_starts_with": "hash mismatch at index"
+   }
+  },
+  {
+   "id": "chain-optional-null-equals-omitted",
+   "description": "an optional key spelled null hashes like the omission: ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "signature": null,
+     "signing_failed": null,
+     "caller_id": null,
+     "caller_ts": null,
+     "caller_signature": null,
+     "caller_unsigned": null
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 3,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-signature-outside-hash",
+   "description": "a per-event signature is outside the hash: the chain is ok with it",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "signature": "nP6RlUODm8Fus0ZluuvnBMlqGTITl8iVaAz5l6J5nJeNVbKikSWAG0AfChF/JlW+51S1QphlxJSAeivjOANlAA=="
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 3,
+    "first_break_index": null
+   }
+  },
+  {
+   "id": "chain-signature-not-checked",
+   "description": "verify_chain never checks a signature: a garbage one leaves the chain ok",
+   "genesis": "0000000000000000000000000000000000000000000000000000000000000000",
+   "events": [
+    {
+     "event_id": "vec-0",
+     "ts": "2026-01-01T00:00:00+00:00",
+     "event_type": "vector.start",
+     "agent_id": "agent-one",
+     "payload": {
+      "n": 1,
+      "list": [
+       1,
+       2,
+       {
+        "z": null,
+        "a": true
+       }
+      ],
+      "text": "na\u00efve \u2713",
+      "float": 1.5
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "signature": "not-a-signature"
+    },
+    {
+     "event_id": "vec-1",
+     "ts": "2026-01-01T00:00:01+00:00",
+     "event_type": "vector.empty",
+     "agent_id": null,
+     "payload": {},
+     "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+     "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+    },
+    {
+     "event_id": "vec-2",
+     "ts": "2026-01-01T00:00:02+00:00",
+     "event_type": "vector.last",
+     "agent_id": "agent-two",
+     "payload": {
+      "k": "v",
+      "b": 2,
+      "a": 1
+     },
+     "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+     "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "length": 3,
+    "first_break_index": null
+   }
+  }
+ ],
+ "parse_rejects": [
+  {
+   "id": "parse-unknown-key",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+    "surprise": 1
+   },
+   "why": "the model forbids an unknown key"
+  },
+  {
+   "id": "parse-missing-prev-hash",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+   },
+   "why": "prev_hash is required"
+  },
+  {
+   "id": "parse-missing-hash",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "why": "hash is required"
+  },
+  {
+   "id": "parse-payload-not-object",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": [
+     1,
+     2
+    ],
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+   },
+   "why": "payload must be an object"
+  },
+  {
+   "id": "parse-hash-not-text",
+   "event": {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": 7
+   },
+   "why": "hash must be text"
+  }
+ ],
+ "anchors": {
+  "description": "verify_anchors(store, anchors_file, public_key, min_anchors) over a ledger holding exactly these events. Each line is one JSON object (or raw text) of the anchors file; public_key names a key of the keys block.",
+  "keys": {
+   "auditor": {
+    "public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA01pBYFuq411Fb3gu6d21dqwOYGEp8lm5OLsExMFgUvk=\n-----END PUBLIC KEY-----\n",
+    "fingerprint": "b45dd4e05dbc7f1e6e0f5762d9d6cfc5287d3630fd0f448583f9bb66700bdfe0"
+   },
+   "other": {
+    "public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAntTSLn4ViGi/qu1Pty1m8QYWLeFZhuBvOWJrl+rrcGY=\n-----END PUBLIC KEY-----\n",
+    "fingerprint": "8b6eaf5e9772cfc1875323c41ec87dc6f94a18fbb19e4bd8e2cf670a9e4531a6"
+   }
+  },
+  "signed_bytes": "canonical JSON of {anchored_at, chain_length, head_hash} (segment is left out when null), signed with Ed25519, base64",
+  "events": [
+   {
+    "event_id": "vec-0",
+    "ts": "2026-01-01T00:00:00+00:00",
+    "event_type": "vector.start",
+    "agent_id": "agent-one",
+    "payload": {
+     "n": 1,
+     "list": [
+      1,
+      2,
+      {
+       "z": null,
+       "a": true
+      }
+     ],
+     "text": "na\u00efve \u2713",
+     "float": 1.5
+    },
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716"
+   },
+   {
+    "event_id": "vec-1",
+    "ts": "2026-01-01T00:00:01+00:00",
+    "event_type": "vector.empty",
+    "agent_id": null,
+    "payload": {},
+    "prev_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+    "hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958"
+   },
+   {
+    "event_id": "vec-2",
+    "ts": "2026-01-01T00:00:02+00:00",
+    "event_type": "vector.last",
+    "agent_id": "agent-two",
+    "payload": {
+     "k": "v",
+     "b": 2,
+     "a": 1
+    },
+    "prev_hash": "360209ddaa3ea5ba0d9bf614cbafc958507d1c9c7e0edd33c2ad5cb6b2f0f958",
+    "hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+   }
+  ],
+  "cases": [
+   {
+    "id": "anchor-ok-signed",
+    "description": "two signed anchors that the chain still holds",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 1,
+      "head_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+      "signature": "zGrPmgrx4cWA2Fs6OKLuIe2OwQY2Nab34QGqGniVK43JUcXq0G6d7VZpzhIO74UFqubdCpKjTuIIfIRhVNmgAg=="
+     },
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "dFXMtERV4d7ALSGLlTMwoVpb3/E7tmkFSaNyCpYdnoeAjNo9A4a1lttXzj/yylxrBc6NKNqN/uAvXUgeUKDLDA=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": null,
+    "expect": {
+     "ok": true,
+     "anchors_checked": 2,
+     "signatures_checked": 2,
+     "distinct_positions": 2
+    }
+   },
+   {
+    "id": "anchor-ok-unsigned-no-key",
+    "description": "an unsigned anchor and no key given",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+     }
+    ],
+    "public_key": null,
+    "min_anchors": null,
+    "expect": {
+     "ok": true,
+     "anchors_checked": 1,
+     "signatures_checked": 0,
+     "distinct_positions": 1
+    }
+   },
+   {
+    "id": "anchor-ok-idle-repeat",
+    "description": "the same (position, hash) twice counts once",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "dFXMtERV4d7ALSGLlTMwoVpb3/E7tmkFSaNyCpYdnoeAjNo9A4a1lttXzj/yylxrBc6NKNqN/uAvXUgeUKDLDA=="
+     },
+     {
+      "anchored_at": "2026-01-06T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "Z1IRg7f9IkM+w8dxhEOKnNIhQJPSopGDtm7eCRvD7/fXZOjB016sciP6jhiJkCA2TAXi0DHdtWyMqnjr5dGrAA=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": null,
+    "expect": {
+     "ok": true,
+     "anchors_checked": 2,
+     "signatures_checked": 2,
+     "distinct_positions": 1
+    }
+   },
+   {
+    "id": "anchor-ok-position-zero",
+    "description": "a position-0 anchor carrying the genesis hash",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 0,
+      "head_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "signature": "ZQjNR7y1YsJse1az+Q5N4sw/djUmXlxOzDVpL9Y0J+Je3NIUIGwbNc20siN1NqzfLMO6iZX5rcq0WF1GLF+RAA=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": null,
+    "expect": {
+     "ok": true,
+     "anchors_checked": 1,
+     "signatures_checked": 1,
+     "distinct_positions": 1
+    }
+   },
+   {
+    "id": "anchor-history-rewritten",
+    "description": "the anchored hash is not the chain's hash at that position",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "signature": "K4iuy4BhmOoDJ29Jt8StvPMZsmYjuKV5tTdnPgCS7j4XXzsPOjjkRdiEZPOBjYnfNKqOk30MafBjgBZq+XmFAg=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 1,
+     "first_failure_contains": "history was REWRITTEN"
+    }
+   },
+   {
+    "id": "anchor-chain-shrank",
+    "description": "the anchor is past the end of the chain",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 5,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "StYsCWpu3923eU7gLItnGPIRq0pJlbszo3FFJGT8rYZRuNZddT5LOgwhNCnZVbbdyI8+NMdbo7ylHfqWPyK/Cw=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 1,
+     "first_failure_contains": "chain shrank"
+    }
+   },
+   {
+    "id": "anchor-signature-invalid",
+    "description": "the record was edited after it was signed",
+    "lines": [
+     {
+      "anchored_at": "2026-01-09T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "dFXMtERV4d7ALSGLlTMwoVpb3/E7tmkFSaNyCpYdnoeAjNo9A4a1lttXzj/yylxrBc6NKNqN/uAvXUgeUKDLDA=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "signature invalid"
+    }
+   },
+   {
+    "id": "anchor-wrong-key",
+    "description": "signed by one key, checked with another",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "dFXMtERV4d7ALSGLlTMwoVpb3/E7tmkFSaNyCpYdnoeAjNo9A4a1lttXzj/yylxrBc6NKNqN/uAvXUgeUKDLDA=="
+     }
+    ],
+    "public_key": "other",
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "signature invalid"
+    }
+   },
+   {
+    "id": "anchor-unsigned-but-key",
+    "description": "an unsigned record when a public key was given",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "unsigned but a public key was supplied"
+    }
+   },
+   {
+    "id": "anchor-out-of-order",
+    "description": "a later record names an earlier position",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "dFXMtERV4d7ALSGLlTMwoVpb3/E7tmkFSaNyCpYdnoeAjNo9A4a1lttXzj/yylxrBc6NKNqN/uAvXUgeUKDLDA=="
+     },
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 1,
+      "head_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+      "signature": "zGrPmgrx4cWA2Fs6OKLuIe2OwQY2Nab34QGqGniVK43JUcXq0G6d7VZpzhIO74UFqubdCpKjTuIIfIRhVNmgAg=="
+     }
+    ],
+    "public_key": null,
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 1,
+     "signatures_checked": 0,
+     "first_failure_contains": "out of order"
+    }
+   },
+   {
+    "id": "anchor-conflict",
+    "description": "two records at one position name different hashes",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+     },
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+     }
+    ],
+    "public_key": null,
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 1,
+     "signatures_checked": 0,
+     "first_failure_contains": "name different hashes"
+    }
+   },
+   {
+    "id": "anchor-position-zero-wrong-hash",
+    "description": "a position-0 anchor without the genesis hash",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 0,
+      "head_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+     }
+    ],
+    "public_key": null,
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "genesis hash"
+    }
+   },
+   {
+    "id": "anchor-no-records",
+    "description": "an empty file is a failure, not zero anchors holding",
+    "lines": [],
+    "public_key": null,
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "holds no anchor records"
+    }
+   },
+   {
+    "id": "anchor-garbage-line",
+    "description": "a line that is not an anchor record",
+    "lines": [
+     "this is not json"
+    ],
+    "public_key": null,
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "not a readable anchor file"
+    }
+   },
+   {
+    "id": "anchor-string-length",
+    "description": "chain_length must be an integer, not text",
+    "lines": [
+     {
+      "anchored_at": "x",
+      "chain_length": "3",
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+     }
+    ],
+    "public_key": null,
+    "min_anchors": null,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "not a readable anchor file"
+    }
+   },
+   {
+    "id": "anchor-floor-not-met",
+    "description": "min_anchors counts signature-verified positions",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "dFXMtERV4d7ALSGLlTMwoVpb3/E7tmkFSaNyCpYdnoeAjNo9A4a1lttXzj/yylxrBc6NKNqN/uAvXUgeUKDLDA=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": 2,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 1,
+     "signatures_checked": 1,
+     "first_failure_contains": "only 1 signature-verified anchor position"
+    }
+   },
+   {
+    "id": "anchor-floor-needs-key",
+    "description": "the floor is refused without a public key",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7"
+     }
+    ],
+    "public_key": null,
+    "min_anchors": 1,
+    "expect": {
+     "ok": false,
+     "anchors_checked": 0,
+     "signatures_checked": 0,
+     "first_failure_contains": "needs the public key"
+    }
+   },
+   {
+    "id": "anchor-floor-met",
+    "description": "the floor is met by two signature-verified positions",
+    "lines": [
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 1,
+      "head_hash": "c7e7d0ea2265fa1e0b34031361d70f5740fbdddafb53dca62f0f4fd841d33716",
+      "signature": "zGrPmgrx4cWA2Fs6OKLuIe2OwQY2Nab34QGqGniVK43JUcXq0G6d7VZpzhIO74UFqubdCpKjTuIIfIRhVNmgAg=="
+     },
+     {
+      "anchored_at": "2026-01-05T00:00:00+00:00",
+      "chain_length": 3,
+      "head_hash": "b23e7028b64adafb2e7afa1d84dcd9e47f6015005bbffe9814fb04e9060309d7",
+      "signature": "dFXMtERV4d7ALSGLlTMwoVpb3/E7tmkFSaNyCpYdnoeAjNo9A4a1lttXzj/yylxrBc6NKNqN/uAvXUgeUKDLDA=="
+     }
+    ],
+    "public_key": "auditor",
+    "min_anchors": 2,
+    "expect": {
+     "ok": true,
+     "anchors_checked": 2,
+     "signatures_checked": 2,
+     "distinct_positions": 2
+    }
+   }
+  ]
+ }
+}
