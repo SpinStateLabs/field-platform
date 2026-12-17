@@ -743,11 +743,34 @@ def _first_line_ts(data: bytes | None) -> str | None:
     return None
 
 
+#: The spellings field_core.operator_auth reads as OFF for FIELD_OPERATOR_REQUIRE and FIELD_OPERATOR_REGISTRY (its
+#: ``_OFF_SPELLINGS``). Repeated here, not imported: this is what is consulted when that module is ABSENT (a vendored
+#: copy of the ledger without it, C-W7-13 / ADR-0180 P3).
+_OPERATOR_AUTH_OFF_SPELLINGS = frozenset({"", "0", "false", "no", "off"})
+
+
+def _operator_auth_flag_on() -> bool:
+    """True when either operator-auth variable is set to anything but an OFF spelling. Any other value counts as on
+    (a misspelt flag fails closed, as in operator_auth itself)."""
+    return any(os.environ.get(name, "").strip().lower() not in _OPERATOR_AUTH_OFF_SPELLINGS
+               for name in ("FIELD_OPERATOR_REQUIRE", "FIELD_OPERATOR_REGISTRY"))
+
+
 def _operator_fields() -> dict[str, Any]:
     """Phase G: the authenticated operator, merged INTO the event payload the
-    ledger itself signs. {} when operator auth is off."""
-    from field_core.operator_auth import ledger_fields
+    ledger itself signs. {} when operator auth is off.
 
+    ``field_core.operator_auth`` is imported on every call, before its mode is read. A copy of this module vendored
+    without it (SURFACE.md) gets {} while both operator-auth variables are off, and an ``ImportError`` the moment
+    either is on: an event that should name its operator is never written without one (fail closed). Every caller
+    runs this BEFORE its first write, so the refusal leaves nothing behind."""
+    try:
+        from field_core.operator_auth import ledger_fields
+    except ImportError:
+        if _operator_auth_flag_on():
+            raise ImportError("operator auth is enabled but field_core.operator_auth is not available; "
+                              "refusing to write an event without its operator fields") from None
+        return {}
     return ledger_fields()
 
 
@@ -2811,6 +2834,8 @@ class LedgerStore:
         self._require_appendable("ledger.legal_hold.placed")  # F2: before the marker is written
         with self._writer():
             rec = {"placed_at": _now(), "placed_by": by, "reason": reason}
+            # Before the marker is written: if this raises, no hold is in force without its event.
+            operator_fields = _operator_fields()
             try:
                 fd = os.open(self.hold_path,
                              os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
@@ -2826,7 +2851,7 @@ class LedgerStore:
             fsync_dir(self.hold_path.parent)
             _crash_point("hold.file_written")
             try:
-                self.append("ledger.legal_hold.placed", {**rec, **_operator_fields()})
+                self.append("ledger.legal_hold.placed", {**rec, **operator_fields})
             except (LedgerBusy, LedgerCorrupt) as exc:
                 raise type(exc)(
                     f"the legal hold IS in place ({self.hold_path.name} written) but its "
